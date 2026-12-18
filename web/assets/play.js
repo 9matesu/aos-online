@@ -3,7 +3,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const BUILD = '20261218g';
+  const BUILD = '20261218h';
 
   const canvas = $('canvas');
   const loader = $('loader');
