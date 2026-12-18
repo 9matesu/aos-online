@@ -61,3 +61,76 @@ services:
         value: "15"
       - key: AOS_PORT
         value: "10000"
+
+
+  # Additional regions give the browser fresh egress IPs for community
+  # servers that rate-limit or block one cloud range. The client tries them
+  # in load order and falls back when a region cannot reach the target.
+  - type: web
+    name: aos-online-relay-oh-9matesu
+    runtime: docker
+    plan: free
+    region: ohio
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: AOS_TRUST_PROXY
+        value: "1"
+      - key: AOS_MAX_SESSIONS
+        value: "250"
+      - key: AOS_MAX_SESSIONS_PER_IP
+        value: "30"
+      - key: AOS_PRECONNECT_LIMIT
+        value: "64"
+      - key: AOS_SERVERLIST_TTL
+        value: "15"
+      - key: AOS_PORT
+        value: "10000"
+
+  - type: web
+    name: aos-online-relay-va-9matesu
+    runtime: docker
+    plan: free
+    region: virginia
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: AOS_TRUST_PROXY
+        value: "1"
+      - key: AOS_MAX_SESSIONS
+        value: "250"
+      - key: AOS_MAX_SESSIONS_PER_IP
+        value: "30"
+      - key: AOS_PRECONNECT_LIMIT
+        value: "64"
+      - key: AOS_SERVERLIST_TTL
+        value: "15"
+      - key: AOS_PORT
+        value: "10000"
+
+  - type: web
+    name: aos-online-relay-sg-9matesu
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: AOS_TRUST_PROXY
+        value: "1"
+      - key: AOS_MAX_SESSIONS
+        value: "250"
+      - key: AOS_MAX_SESSIONS_PER_IP
+        value: "30"
+      - key: AOS_PRECONNECT_LIMIT
+        value: "64"
+      - key: AOS_SERVERLIST_TTL
+        value: "15"
+      - key: AOS_PORT
+        value: "10000"
