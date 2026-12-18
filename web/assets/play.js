@@ -3,7 +3,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const BUILD = '20261218b';
+  const BUILD = '20261218c';
 
   const canvas = $('canvas');
   const loader = $('loader');
@@ -192,6 +192,13 @@
   }
 
   function applyRelayPool() {
+    // Reuse the region that worked last time for this server so players do
+    // not repeat failed attempts against regions that block its host.
+    try {
+      const saved = sessionStorage.getItem(`aos.relay.${target}`);
+      const i = saved ? relayPool.findIndex((p) => p.ws === saved) : -1;
+      if (i > 0) relayPool.unshift(relayPool.splice(i, 1)[0]);
+    } catch { /* storage unavailable */ }
     if (!window.Module) return;
     window.Module.WS_RELAY = relayPool[0].ws;
     window.Module.WS_RELAYS = relayPool.map((p) => p.ws);
@@ -244,6 +251,10 @@
       if (connected) return;
       connected = true;
       everStarted = true;
+      try {
+        const used = window.Module && window.Module._ws_relay_used;
+        if (used) sessionStorage.setItem(`aos.relay.${target}`, String(used).split('?')[0]);
+      } catch { /* storage unavailable */ }
       if (worldReady) return;
       setBadge('CONNECTED', 'ok');
       loaderTitle.textContent = 'Connected';

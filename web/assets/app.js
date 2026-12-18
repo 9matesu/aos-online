@@ -7,6 +7,9 @@
   const REFRESH_MS = 25000;
   const CFG = (typeof window !== 'undefined' && window.AOS_CONFIG) || {};
   const API_BASE = String(CFG.apiBase || '').replace(/\/+$/, '');
+  const API_BASES = [API_BASE, ...(Array.isArray(CFG.apiFallbacks) ? CFG.apiFallbacks : [])]
+    .map((u) => String(u || '').replace(/\/+$/, ''))
+    .filter((u, i, a) => u && a.indexOf(u) === i);
 
   const $ = (sel) => document.querySelector(sel);
 
@@ -260,20 +263,27 @@
   /* ───────────── data ───────────── */
 
   async function checkRelay() {
-    try {
-      const res = await fetchTimeout(`${API_BASE}/healthz`, 10000);
-      if (!res.ok) throw new Error('bad status');
-      const data = await res.json();
-      if (!data.ok) throw new Error('not ok');
+    const results = await Promise.all(API_BASES.map(async (base) => {
+      try {
+        const res = await fetchTimeout(`${base}/healthz`, 10000);
+        if (!res.ok) return null;
+        const data = await res.json();
+        return data.ok ? data : null;
+      } catch {
+        return null;
+      }
+    }));
+    const online = results.filter(Boolean);
+    if (online.length) {
       relayPill.classList.add('is-online');
       relayPill.classList.remove('is-offline');
-      const n = Number(data.sessions) || 0;
-      relayText.textContent = `relay online${n ? ` · ${n} in game` : ''}`;
-    } catch {
-      relayPill.classList.add('is-offline');
-      relayPill.classList.remove('is-online');
-      relayText.textContent = 'relay unreachable';
+      const n = online.reduce((sum, d) => sum + (Number(d.sessions) || 0), 0);
+      relayText.textContent = `relay online${n ? ` · ${n} in game` : ''}${online.length > 1 ? ` · ${online.length} regions` : ''}`;
+      return;
     }
+    relayPill.classList.add('is-offline');
+    relayPill.classList.remove('is-online');
+    relayText.textContent = 'relay unreachable';
   }
 
   async function loadServers(manual = false, attempt = 1) {
@@ -287,10 +297,18 @@
       else renderLoading();
     }
 
+    let data = null;
+    for (const base of API_BASES) {
+      try {
+        const res = await fetchTimeout(`${base}/api/servers`, 20000);
+        if (res.ok) {
+          data = await res.json();
+          break;
+        }
+      } catch { /* try the next region */ }
+    }
     try {
-      const res = await fetchTimeout(`${API_BASE}/api/servers`, 20000);
-      if (!res.ok) throw new Error(`list responded ${res.status}`);
-      const data = await res.json();
+      if (!data) throw new Error('no relay region answered');
       const list = Array.isArray(data.servers) ? data.servers : [];
       servers = list.map((s) => ({
         name: String(s.name || ''),

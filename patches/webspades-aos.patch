@@ -82,10 +82,10 @@ index f83a29d..d7957d8 100644
  
  			if(window_time() - local_player_last_damage_timer <= 0.5F && is_local) {
 diff --git a/src/library_websocket.js b/src/library_websocket.js
-index 2445fb7..1ba1194 100644
+index 2445fb7..cd49a77 100644
 --- a/src/library_websocket.js
 +++ b/src/library_websocket.js
-@@ -10,46 +10,110 @@ mergeInto(LibraryManager.library, {
+@@ -10,46 +10,111 @@ mergeInto(LibraryManager.library, {
          Module._ws_recv_queue = [];
          Module._ws_connected = 0;
          Module._ws_connecting = 0;
@@ -175,6 +175,7 @@ index 2445fb7..1ba1194 100644
 +                Module._ws_connected = 1;
 +                Module._ws_connecting = 0;
 +                Module._ws_opened = 1;
++                Module._ws_relay_used = targets[index];
 +            };
  
 -        Module._ws_socket.onclose = function() {
@@ -221,7 +222,7 @@ index 2445fb7..1ba1194 100644
          return 1;
      },
  
-@@ -70,9 +134,13 @@ mergeInto(LibraryManager.library, {
+@@ -70,9 +135,13 @@ mergeInto(LibraryManager.library, {
      ws_recv: function(bufPtr, maxLen) {
          if (Module._ws_recv_queue.length === 0) return 0;
          var pkt = Module._ws_recv_queue.shift();
@@ -238,7 +239,7 @@ index 2445fb7..1ba1194 100644
      },
  
      ws_recv_count: function() {
-@@ -80,6 +148,8 @@ mergeInto(LibraryManager.library, {
+@@ -80,6 +149,8 @@ mergeInto(LibraryManager.library, {
      },
  
      ws_disconnect: function() {
