@@ -3,7 +3,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const BUILD = '20261218f';
+  const BUILD = '20261218g';
 
   const canvas = $('canvas');
   const loader = $('loader');
@@ -146,9 +146,10 @@
   // fallbacks (one per region). This lets one region cover servers that
   // silently drop another region's egress IP.
   const relayOverrides = CFG.relayOverrides || {};
+  const targetBody = target ? target.replace(/^aos:\/\//i, '') : '';
   let overrideWs = '';
   for (const [prefix, ws] of Object.entries(relayOverrides)) {
-    if (target && target.startsWith(prefix)) { overrideWs = String(ws || ''); break; }
+    if (target && (target.startsWith(prefix) || targetBody.startsWith(prefix))) { overrideWs = String(ws || ''); break; }
   }
   if (overrideWs) {
     addRelay(overrideWs, overrideWs.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/ws.*$/, ''));
