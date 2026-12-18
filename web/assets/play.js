@@ -17,12 +17,18 @@
   const fsBtn = $('fsBtn');
   const serverLabel = $('serverLabel');
   const stage = $('stage');
+  const joinHint = $('joinHint');
+  const joinHintTitle = $('joinHintTitle');
+  const joinHintText = $('joinHintText');
+  const joinHintClose = $('joinHintClose');
 
   let connected = false;
   let worldReady = false;
   let showingError = false;
   let everStarted = false;
   let mapTimer = 0;
+  let hintShown = false;
+  let hintStep = 0; // 0 = team select, 1 = weapon select
 
   /* ───────────── helpers ───────────── */
 
@@ -57,9 +63,51 @@
     progressFill.style.width = indeterminate ? '' : `${Math.max(0, Math.min(100, pct))}%`;
   }
 
+  function hideJoinHint() {
+    joinHint.hidden = true;
+  }
+
+  function showJoinHint() {
+    if (showingError || hintShown) return;
+    hintShown = true;
+    hintStep = 0;
+    joinHint.classList.remove('is-weapon');
+    joinHintTitle.textContent = 'Join a team';
+    joinHintText.innerHTML = 'Click the game to capture the mouse, then press <kbd>1</kbd> for Blue or <kbd>2</kbd> for Green (<kbd>3</kbd> spectates). Press <kbd>1</kbd>, <kbd>2</kbd> or <kbd>3</kbd> again to pick a weapon and spawn.';
+    joinHint.hidden = false;
+  }
+
+  joinHintClose.addEventListener('click', hideJoinHint);
+
+  // Advance the hint as the player picks team -> weapon, then hide it.
+  window.addEventListener('keydown', (e) => {
+    if (joinHint.hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+    const key = e.key;
+    if (key !== '1' && key !== '2' && key !== '3') return;
+    if (key === '3' && hintStep === 0) { hideJoinHint(); return; }
+    if (hintStep === 0) {
+      hintStep = 1;
+      joinHint.classList.add('is-weapon');
+      joinHintTitle.textContent = 'Pick a weapon';
+      joinHintText.innerHTML = 'Press <kbd>1</kbd> for rifle, <kbd>2</kbd> for SMG or <kbd>3</kbd> for shotgun to spawn.';
+      return;
+    }
+    hideJoinHint();
+  }, true);
+
+  // Make sure the game iframe owns keyboard focus after any click on the stage.
+  document.addEventListener('pointerdown', (e) => {
+    if (e.target === joinHintClose) return;
+    try { window.focus(); } catch { /* ignore */ }
+    if (e.target === canvas) {
+      try { canvas.focus({ preventScroll: true }); } catch { /* ignore */ }
+    }
+  }, true);
+
   function showError(title, detail, badge = 'FAILED') {
     if (showingError) return;
     showingError = true;
+    hideJoinHint();
     clearTimeout(mapTimer);
     loader.classList.remove('is-hidden');
     loader.classList.add('is-error');
@@ -244,6 +292,8 @@
       setProgress(100);
       loaderStatus.textContent = 'Entering the game…';
       hideLoader();
+      showJoinHint();
+      try { window.focus(); } catch { /* ignore */ }
       try { canvas.focus({ preventScroll: true }); } catch { /* ignore */ }
     },
     onMapError() {
