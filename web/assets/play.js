@@ -202,6 +202,7 @@
       if (connected) return;
       connected = true;
       everStarted = true;
+      if (worldReady) return;
       setBadge('CONNECTED', 'ok');
       loaderTitle.textContent = 'Connected';
       loaderStatus.textContent = 'Waiting for map data…';
@@ -237,6 +238,7 @@
     onWorldReady() {
       if (showingError) return;
       worldReady = true;
+      everStarted = true;
       clearTimeout(mapTimer);
       setBadge('READY', 'ok');
       setProgress(100);
