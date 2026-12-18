@@ -1,0 +1,18 @@
+.git
+.gitignore
+**/.venv
+**/__pycache__
+**/*.pyc
+.DS_Store
+*.log
+
+# Local-only build checkouts (the container only needs web/ and relay/server.py)
+emsdk
+upstream
+webspades
+relay/pyenet-src
+scripts
+patches
+deploy
+README.md
+fly.toml

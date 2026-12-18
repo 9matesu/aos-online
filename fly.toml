@@ -1,0 +1,45 @@
+# Fly.io deployment config for aos.online.
+#
+# One-time setup:
+#   fly auth signup            # or: fly auth login
+#   fly launch --no-deploy     # accepts this config, lets you pick a unique app name/region
+#   fly deploy
+#
+# The `app` name below is a placeholder — change it to a globally unique Fly
+# app name (e.g. "aos-online-yourname") or let `fly launch` update it.
+# Put your custom domain in DNS separately (see README) and then:
+#   fly certs add aos.online
+app = "aos-online"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  AOS_PORT = "8080"
+  AOS_HOST = "0.0.0.0"
+  # Fly's edge proxy terminates TLS and forwards the real client IP in
+  # Fly-Client-IP / X-Forwarded-For, so the relay can enforce per-IP limits.
+  AOS_TRUST_PROXY = "1"
+  AOS_MAX_SESSIONS = "200"
+  AOS_MAX_SESSIONS_PER_IP = "12"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "connections"
+    hard_limit = 500
+    soft_limit = 250
+
+[[http_service.checks]]
+  interval = "15s"
+  timeout = "4s"
+  grace_period = "10s"
+  method = "GET"
+  path = "/healthz"

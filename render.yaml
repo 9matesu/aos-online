@@ -1,0 +1,35 @@
+# Render Blueprint — deploys only the relay + server-list API as a free web service.
+#
+# One-click deploy (after this repo is pushed to GitHub):
+#   https://render.com/deploy?repo=https://github.com/9matesu/aos-online
+#
+# Render will assign the URL from the unique service name below:
+#   https://aos-online-relay-9matesu.onrender.com
+#   wss://aos-online-relay-9matesu.onrender.com/ws
+#
+# Free tier note: the service sleeps after 15 minutes without traffic and
+# takes ~30-60 s to wake. The wrapper wakes it on page load (and play.html
+# retries /healthz before starting the game).
+services:
+  - type: web
+    name: aos-online-relay-9matesu
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: AOS_TRUST_PROXY
+        value: "1"
+      - key: AOS_MAX_SESSIONS
+        value: "120"
+      - key: AOS_MAX_SESSIONS_PER_IP
+        value: "12"
+      - key: AOS_SERVERLIST_TTL
+        value: "15"
+      # Render routes public traffic to $PORT (10000 by default); server.py
+      # reads AOS_PORT first, so keep it on the same port Render expects.
+      - key: AOS_PORT
+        value: "10000"

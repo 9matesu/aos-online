@@ -1,0 +1,151 @@
+diff --git a/build-wasm.sh b/build-wasm.sh
+index 709478c..32c9a48 100644
+--- a/build-wasm.sh
++++ b/build-wasm.sh
+@@ -48,6 +48,7 @@ rm -f CMakeCache.txt
+ # Configure with Emscripten toolchain
+ echo "=== Configuring ==="
+ emcmake cmake "$SCRIPT_DIR" \
++    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+     -DENABLE_GLFW=ON \
+     -DENABLE_SDL=OFF \
+     -DENABLE_SOUND=ON \
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index ea7849b..035dcbb 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -1,6 +1,6 @@
+ include(FetchContent)
+ 
+-set(GIT_PROXY "https://gh-proxy.org/" CACHE STRING "Git proxy prefix for FetchContent")
++set(GIT_PROXY "" CACHE STRING "Git proxy prefix for FetchContent")
+ 
+ FetchContent_Declare(
+ 	cglm
+diff --git a/src/library_websocket.js b/src/library_websocket.js
+index 2445fb7..170585c 100644
+--- a/src/library_websocket.js
++++ b/src/library_websocket.js
+@@ -14,6 +14,16 @@ mergeInto(LibraryManager.library, {
+ 
+     ws_connect: function(urlPtr) {
+         var url = UTF8ToString(urlPtr);
++        /* Optional relay: the native URL is ws://<game-server>:<port>/ws.
++           When Module.WS_RELAY is set we connect to the relay instead and
++           pass the real game server as the "target" query parameter. */
++        if (Module['WS_RELAY']) {
++            var m = /^wss?:\/\/([^\/]+)/.exec(url);
++            if (m) {
++                var base = Module['WS_RELAY'];
++                url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'target=' + encodeURIComponent(m[1]);
++            }
++        }
+         if (Module._ws_socket) {
+             Module._ws_socket.close();
+         }
+@@ -40,9 +50,13 @@ mergeInto(LibraryManager.library, {
+             }
+         };
+ 
+-        Module._ws_socket.onclose = function() {
++        Module._ws_socket.onclose = function(evt) {
+             Module._ws_connected = 0;
+             Module._ws_connecting = 0;
++            Module._ws_close_code = evt ? evt.code : 0;
++            Module._ws_close_reason = evt ? evt.reason : '';
++            if (Module.AOS && Module.AOS.onWsClose)
++                Module.AOS.onWsClose(Module._ws_close_code, Module._ws_close_reason);
+         };
+ 
+         Module._ws_socket.onerror = function() {
+@@ -70,9 +84,13 @@ mergeInto(LibraryManager.library, {
+     ws_recv: function(bufPtr, maxLen) {
+         if (Module._ws_recv_queue.length === 0) return 0;
+         var pkt = Module._ws_recv_queue.shift();
+-        var copyLen = Math.min(pkt.length, maxLen);
+-        HEAPU8.set(pkt.subarray(0, copyLen), bufPtr);
+-        return copyLen;
++        if (pkt.length > maxLen) {
++            if (typeof console !== 'undefined')
++                console.error('[betterspades] dropped oversized packet: ' + pkt.length + ' > ' + maxLen);
++            return 0;
++        }
++        HEAPU8.set(pkt, bufPtr);
++        return pkt.length;
+     },
+ 
+     ws_recv_count: function() {
+diff --git a/src/main.c b/src/main.c
+index 7dc8e19..48554e9 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -786,6 +786,31 @@ int main(int argc, char** argv) {
+ 
+ 	config_reload();
+ 
++#ifdef __EMSCRIPTEN__
++	/*
++	 * aos.online wrapper arguments:
++	 *   argv[1] = -aos://<server>:<port>
++	 *   argv[2] = in-game name (optional)
++	 *   argv[3], argv[4] = canvas width/height in CSS pixels (optional)
++	 * These override config.ini so a player can jump straight into a server
++	 * from the website without touching any local files.
++	 */
++	if(argc > 2 && argv[2] && argv[2][0]) {
++		strncpy(settings.name, argv[2], sizeof(settings.name) - 1);
++		settings.name[sizeof(settings.name) - 1] = 0;
++	}
++	if(argc > 3 && argv[3]) {
++		int w = atoi(argv[3]);
++		if(w >= 320 && w <= 4096)
++			settings.window_width = w;
++	}
++	if(argc > 4 && argv[4]) {
++		int h = atoi(argv[4]);
++		if(h >= 240 && h <= 4096)
++			settings.window_height = h;
++	}
++#endif
++
+ 	window_init();
+ 
+ #if !defined(OPENGL_ES) && !defined(__EMSCRIPTEN__)
+@@ -822,10 +847,16 @@ int main(int argc, char** argv) {
+ 
+ 		if(!network_connect_string(argv[1] + 1)) {
+ 			log_error("Error: Connection failed (use --help for instructions)");
++#ifdef __EMSCRIPTEN__
++			EM_ASM({ window.AOS && window.AOS.onFailed && window.AOS.onFailed(); });
++#endif
+ 			exit(1);
+ 		} else {
+ 			log_info("Connection to %s successful", argv[1] + 1);
+ 			hud_change(&hud_ingame);
++#ifdef __EMSCRIPTEN__
++			EM_ASM({ window.AOS && window.AOS.onConnected && window.AOS.onConnected(); });
++#endif
+ 		}
+ 	}
+ 
+diff --git a/src/network.c b/src/network.c
+index 48b22e7..5c54b0f 100644
+--- a/src/network.c
++++ b/src/network.c
+@@ -1136,11 +1136,14 @@ int network_update() {
+ 			log_error("WebSocket connection lost");
+ 			network_connected = 0;
+ 			network_logged_in = 0;
++			EM_ASM({ window.AOS && window.AOS.onDisconnected && window.AOS.onDisconnected(); });
+ 			return 0;
+ 		}
+ 
+-		/* Process all received WebSocket messages (must fit largest packet: MapChunk = 8192+1 bytes) */
+-		uint8_t recv_buf[16384];
++		/* Process all received WebSocket messages. Some servers (e.g. AoS 0.75
++		   variants) send MapChunk packets of ~128 KB or more, so this buffer
++		   must hold a whole ENet packet rather than the old 8 KB chunk guess. */
++		static uint8_t recv_buf[4 * 1024 * 1024];
+ 		int recv_len;
+ 		while((recv_len = ws_recv(recv_buf, sizeof(recv_buf))) > 0) {
+ 			network_stats[0].ingoing += recv_len;

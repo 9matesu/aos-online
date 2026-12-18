@@ -1,0 +1,10 @@
+# Python dependencies for the aos.online relay.
+#
+# Note: pyenet is NOT listed here because the PyPI/sdist package is missing
+# its enet submodule. Install it from the recursive git checkout instead:
+#
+#   git clone --depth 1 --recursive https://github.com/piqueserver/pyenet.git
+#   pip install ./pyenet
+#
+# The Dockerfile does this automatically.
+aiohttp>=3.10,<4

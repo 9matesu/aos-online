@@ -1,0 +1,9 @@
+# Caddy reverse proxy for a VPS deployment (automatic HTTPS + WebSocket).
+# Install Caddy, save this as /etc/caddy/Caddyfile, then: systemctl reload caddy
+#
+# DNS: point an A/AAAA record for aos.online (and www) at the server first.
+
+aos.online, www.aos.online {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080
+}

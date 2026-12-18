@@ -1,0 +1,527 @@
+"""
+aos.online relay
+================
+
+Bridges the browser (BetterSpades/WASM) WebSocket transport to the real
+Ace of Spades protocol spoken over ENet/UDP by stock piqueserver-style
+servers (aloha.pk, buildandshoot, ...).
+
+    browser  --WebSocket-->  relay  --ENet/UDP-->  game server
+
+The WASM client sends *bare* AoS packets (packet id + payload) over the
+WebSocket.  On this side we act as a normal ENet client: we perform the
+ENet handshake/version negotiation, wrap every WebSocket frame in a
+reliable ENet packet and forward every received ENet packet back as one
+WebSocket frame.
+
+The same process also serves the static wrapper site (web/).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import logging
+import mimetypes
+import os
+import re
+import socket
+import time
+from pathlib import Path
+
+import enet
+from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+
+logging.basicConfig(
+    level=os.environ.get("AOS_LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)-7s %(message)s",
+)
+log = logging.getLogger("aos.relay")
+
+# --------------------------------------------------------------------------
+# Configuration
+# --------------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB_DIR = Path(os.environ.get("AOS_WEB_DIR", ROOT / "web"))
+CLIENT_DIR = WEB_DIR / "client"
+
+HOST = os.environ.get("AOS_HOST", "0.0.0.0")
+PORT = int(os.environ.get("AOS_PORT", os.environ.get("PORT", "8080")))
+
+# Public server list (same one BetterSpades' native server browser uses).
+SERVERLIST_URL = os.environ.get(
+    "AOS_SERVERLIST_URL", "https://services.buildandshoot.com/serverlist.json"
+)
+SERVERLIST_TTL = float(os.environ.get("AOS_SERVERLIST_TTL", "10"))
+
+VERSION_075 = 3
+VERSION_076 = 4
+
+CONNECT_TIMEOUT = float(os.environ.get("AOS_CONNECT_TIMEOUT", "6"))
+MAX_SESSIONS = int(os.environ.get("AOS_MAX_SESSIONS", "100"))
+MAX_SESSIONS_PER_IP = int(os.environ.get("AOS_MAX_SESSIONS_PER_IP", "8"))
+ALLOW_PRIVATE_TARGETS = os.environ.get("AOS_ALLOW_PRIVATE", "0") == "1"
+WS_HEARTBEAT = float(os.environ.get("AOS_WS_HEARTBEAT", "25"))
+
+DISCONNECT_REASONS = {
+    1: "Banned",
+    2: "Connection limit",
+    3: "Wrong protocol",
+    4: "Server full",
+    5: "Server shutdown",
+    10: "Kicked",
+    20: "Invalid name",
+}
+
+# --------------------------------------------------------------------------
+# State
+# --------------------------------------------------------------------------
+
+sessions: "set[RelaySession]" = set()
+sessions_by_ip: dict[str, int] = {}
+serverlist_cache: dict = {"data": None, "at": 0.0}
+serverlist_lock = asyncio.Lock()
+http_client: ClientSession | None = None
+
+
+# --------------------------------------------------------------------------
+# Target parsing / SSRF guards
+# --------------------------------------------------------------------------
+
+
+class TargetError(ValueError):
+    pass
+
+
+def parse_target(raw: str) -> tuple[str, int]:
+    """Accept ``aos://<ip>:<port>``, ``<ip>:<port>`` or ``<host>``."""
+    raw = (raw or "").strip()
+    if raw.lower().startswith("aos://"):
+        raw = raw[6:]
+    # Strip anything after a path/query (e.g. "1.2.3.4:32887/ws").
+    raw = raw.split("/", 1)[0]
+
+    if raw.startswith("["):  # [v6]:port (IPv6 is not supported by ENet here)
+        raise TargetError("IPv6 targets are not supported")
+
+    if ":" in raw:
+        host, _, port_s = raw.rpartition(":")
+        try:
+            port = int(port_s)
+        except ValueError as exc:
+            raise TargetError("invalid port") from exc
+    else:
+        host, port = raw, 32887
+
+    if not host or not (1 <= port <= 65535):
+        raise TargetError("invalid target address")
+
+    # Numeric AoS identifier (aos://<uint32>:<port>, little-endian IP).
+    if re.fullmatch(r"\d+", host):
+        n = int(host) & 0xFFFFFFFF
+        host = f"{n & 255}.{(n >> 8) & 255}.{(n >> 16) & 255}.{(n >> 24) & 255}"
+
+    return host, port
+
+
+async def resolve_target(host: str, port: int) -> tuple[str, int]:
+    """Resolve to an IPv4 address and refuse obviously unsafe targets."""
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await loop.getaddrinfo(
+            host, port, family=socket.AF_INET, type=socket.SOCK_DGRAM
+        )
+    except socket.gaierror as exc:
+        raise TargetError("unknown host") from exc
+    if not infos:
+        raise TargetError("unknown host")
+    ip = infos[0][4][0]
+
+    if not ALLOW_PRIVATE_TARGETS:
+        addr = ipaddress.ip_address(ip)
+        if (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+        ):
+            raise TargetError("target address not allowed")
+
+    return ip, port
+
+
+# --------------------------------------------------------------------------
+# Relay session
+# --------------------------------------------------------------------------
+
+
+class RelaySession:
+    def __init__(self, ws: web.WebSocketResponse, client_ip: str, target: str):
+        self.ws = ws
+        self.client_ip = client_ip
+        self.target = target
+        self.host: enet.Host | None = None
+        self.peer: enet.Peer | None = None
+        self.connected = False
+        self.closed = False
+        self.bytes_up = 0
+        self.bytes_down = 0
+        self.packets_up = 0
+        self.packets_down = 0
+
+    # -- lifecycle ---------------------------------------------------------
+
+    async def run(self) -> None:
+        loop = asyncio.get_running_loop()
+        try:
+            host_s, port = parse_target(self.target)
+            ip, port = await resolve_target(host_s, port)
+
+            self.host = enet.Host(None, 1, 2, 0, 0)
+            addr = enet.Address(ip.encode("ascii"), port)
+            # Mirror the native BetterSpades client: 1 channel, 0.75 version.
+            self.peer = self.host.connect(addr, 1, VERSION_075)
+
+            if not await self._wait_connect(loop):
+                log.info("connect failed  %s:%s  from %s", ip, port, self.client_ip)
+                await self.ws.close(code=1011, message=b"server unreachable")
+                return
+
+            self.connected = True
+            log.info("session open    %s:%s  from %s", ip, port, self.client_ip)
+
+            sender = asyncio.create_task(self._ws_to_enet())
+            receiver = asyncio.create_task(self._enet_to_ws())
+            done, pending = await asyncio.wait(
+                {sender, receiver}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            for task in done:
+                try:
+                    task.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception:  # noqa: BLE001
+                    log.exception("session task crashed")
+        except TargetError as exc:
+            await self._safe_close(1008, str(exc))
+        except Exception:  # noqa: BLE001
+            log.exception("relay session failed")
+            await self._safe_close(1011, "relay error")
+        finally:
+            await self._cleanup(loop)
+
+    async def _wait_connect(self, loop) -> bool:
+        deadline = loop.time() + CONNECT_TIMEOUT
+        while loop.time() < deadline:
+            ev = self.host.service(0)
+            if ev.type == enet.EVENT_TYPE_CONNECT:
+                return True
+            if ev.type == enet.EVENT_TYPE_DISCONNECT:
+                return False
+            await asyncio.sleep(0.002)
+        return False
+
+    async def _ws_to_enet(self) -> None:
+        try:
+            async for msg in self.ws:
+                if msg.type == WSMsgType.BINARY:
+                    data = msg.data
+                    if not data or self.peer is None:
+                        continue
+                    try:
+                        self.peer.send(
+                            0, enet.Packet(data, enet.PACKET_FLAG_RELIABLE)
+                        )
+                        self.host.flush()
+                    except Exception:  # noqa: BLE001
+                        log.debug("peer send failed", exc_info=True)
+                        return
+                    self.bytes_up += len(data)
+                    self.packets_up += 1
+                elif msg.type == WSMsgType.ERROR:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.debug("ws_to_enet ended", exc_info=True)
+
+    async def _enet_to_ws(self) -> None:
+        while not self.closed and not self.ws.closed:
+            ev = self.host.service(0)
+            etype = ev.type
+            if etype == enet.EVENT_TYPE_RECEIVE:
+                data = ev.packet.data
+                self.bytes_down += len(data)
+                self.packets_down += 1
+                try:
+                    await self.ws.send_bytes(data)
+                except (ConnectionResetError, RuntimeError):
+                    return
+            elif etype == enet.EVENT_TYPE_DISCONNECT:
+                code = int(getattr(ev, "data", 0) or 0)
+                reason = DISCONNECT_REASONS.get(code, f"disconnected ({code})")
+                log.info("server closed   %s  reason=%s", self.target, reason)
+                await self._safe_close(1000, reason)
+                return
+            await asyncio.sleep(0.002)
+
+    async def _safe_close(self, code: int, message: str) -> None:
+        if self.ws.closed:
+            return
+        try:
+            await self.ws.close(
+                code=code, message=message.encode("utf-8", "replace")[:120]
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _cleanup(self, loop) -> None:
+        self.closed = True
+        if self.peer is not None and self.host is not None:
+            try:
+                if self.connected:
+                    self.peer.disconnect(0)
+                    self.host.flush()
+            except Exception:  # noqa: BLE001
+                pass
+        if self.host is not None:
+            # Give ENet a moment to flush the disconnect packet.
+            try:
+                for _ in range(3):
+                    self.host.service(0)
+                    await asyncio.sleep(0)
+            except Exception:  # noqa: BLE001
+                pass
+        self.peer = None
+        self.host = None
+        if self.connected:
+            log.info(
+                "session close   %s  up=%dB/%dpkt down=%dB/%dpkt",
+                self.target,
+                self.bytes_up,
+                self.packets_up,
+                self.bytes_down,
+                self.packets_down,
+            )
+
+
+# --------------------------------------------------------------------------
+# HTTP handlers
+# --------------------------------------------------------------------------
+
+
+def _client_ip(request: web.Request) -> str:
+    # Only trust proxy headers when told to (e.g. Fly.io / Caddy / nginx).
+    if os.environ.get("AOS_TRUST_PROXY", "0") == "1":
+        # Fly.io sets this directly from its edge; prefer it over XFF.
+        fly_ip = request.headers.get("Fly-Client-IP", "").strip()
+        if fly_ip:
+            return fly_ip
+        fwd = request.headers.get("X-Forwarded-For", "")
+        if fwd:
+            return fwd.split(",", 1)[0].strip()
+    return request.remote or "unknown"
+
+
+async def ws_handler(request: web.Request) -> web.StreamResponse:
+    ip = _client_ip(request)
+    if len(sessions) >= MAX_SESSIONS:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.close(code=1013, message=b"relay is full")
+        return ws
+    if sessions_by_ip.get(ip, 0) >= MAX_SESSIONS_PER_IP:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.close(code=1013, message=b"too many connections")
+        return ws
+
+    target = request.query.get("target", "")
+    ws = web.WebSocketResponse(
+        heartbeat=WS_HEARTBEAT,
+        max_msg_size=2 * 1024 * 1024,
+        compress=False,
+    )
+    await ws.prepare(request)
+
+    session = RelaySession(ws, ip, target)
+    sessions.add(session)
+    sessions_by_ip[ip] = sessions_by_ip.get(ip, 0) + 1
+    try:
+        await session.run()
+    finally:
+        sessions.discard(session)
+        remaining = sessions_by_ip.get(ip, 1) - 1
+        if remaining <= 0:
+            sessions_by_ip.pop(ip, None)
+        else:
+            sessions_by_ip[ip] = remaining
+        if not ws.closed:
+            await ws.close()
+    return ws
+
+
+async def api_servers(request: web.Request) -> web.Response:
+    now = time.time()
+    if (
+        serverlist_cache["data"] is not None
+        and now - serverlist_cache["at"] < SERVERLIST_TTL
+    ):
+        return _json_servers(serverlist_cache["data"])
+
+    async with serverlist_lock:
+        now = time.time()
+        if (
+            serverlist_cache["data"] is not None
+            and now - serverlist_cache["at"] < SERVERLIST_TTL
+        ):
+            return _json_servers(serverlist_cache["data"])
+
+        try:
+            assert http_client is not None
+            async with http_client.get(SERVERLIST_URL) as resp:
+                resp.raise_for_status()
+                data = await resp.json(content_type=None)
+            if not isinstance(data, list):
+                raise ValueError("unexpected server list payload")
+            # Normalise and drop stale entries.
+            now_ts = time.time()
+            clean = []
+            for s in data:
+                try:
+                    if now_ts - float(s.get("last_updated", 0)) > 60 * 60 * 12:
+                        continue
+                    clean.append(
+                        {
+                            "name": str(s.get("name", ""))[:64],
+                            "identifier": str(s.get("identifier", "")),
+                            "map": str(s.get("map", ""))[:64],
+                            "game_mode": str(s.get("game_mode", ""))[:32],
+                            "country": str(s.get("country", ""))[:8],
+                            "latency": int(s.get("latency", 0) or 0),
+                            "players_current": int(s.get("players_current", 0) or 0),
+                            "players_max": int(s.get("players_max", 0) or 0),
+                            "last_updated": int(s.get("last_updated", 0) or 0),
+                            "game_version": str(s.get("game_version", ""))[:16],
+                        }
+                    )
+                except (TypeError, ValueError):
+                    continue
+            serverlist_cache["data"] = clean
+            serverlist_cache["at"] = now
+        except Exception:  # noqa: BLE001
+            log.warning("server list fetch failed", exc_info=True)
+            if serverlist_cache["data"] is not None:
+                return _json_servers(serverlist_cache["data"])
+            return web.json_response(
+                {"error": "server list unavailable", "servers": []},
+                status=502,
+                headers=CORS_HEADERS,
+            )
+
+    return _json_servers(serverlist_cache["data"])
+
+
+# Headers for the JSON endpoints so a static front-end (e.g. GitHub Pages)
+# can query the relay's server list and health from another origin.
+CORS_HEADERS = {"Access-Control-Allow-Origin": "*"}
+
+
+def _json_servers(data: list) -> web.Response:
+    return web.json_response(
+        {"servers": data, "fetched_at": serverlist_cache["at"]},
+        headers={"Cache-Control": "public, max-age=5", **CORS_HEADERS},
+    )
+
+
+async def healthz(request: web.Request) -> web.Response:
+    return web.json_response(
+        {"ok": True, "sessions": len(sessions), "max_sessions": MAX_SESSIONS},
+        headers=CORS_HEADERS,
+    )
+
+
+async def index(request: web.Request) -> web.StreamResponse:
+    return _html(WEB_DIR / "index.html")
+
+
+async def play(request: web.Request) -> web.StreamResponse:
+    return _html(WEB_DIR / "play.html")
+
+
+def _html(path: Path) -> web.StreamResponse:
+    if not path.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(
+        path, headers={"Cache-Control": "no-cache", "Content-Type": "text/html; charset=utf-8"}
+    )
+
+
+async def on_startup(app: web.Application) -> None:
+    global http_client
+    http_client = ClientSession(
+        timeout=ClientTimeout(total=8),
+        headers={"User-Agent": "aos.online relay"},
+    )
+
+
+async def on_shutdown(app: web.Application) -> None:
+    global http_client
+    for session in list(sessions):
+        await session._safe_close(1001, "relay shutting down")
+    if http_client is not None:
+        await http_client.close()
+        http_client = None
+
+
+def create_app() -> web.Application:
+    mimetypes.add_type("application/wasm", ".wasm")
+    mimetypes.add_type("application/octet-stream", ".data")
+
+    app = web.Application()
+    app.on_startup.append(on_startup)
+    app.on_shutdown.append(on_shutdown)
+
+    app.router.add_get("/", index)
+    app.router.add_get("/index.html", index)
+    app.router.add_get("/play", play)
+    app.router.add_get("/play.html", play)
+    app.router.add_get("/ws", ws_handler)
+    app.router.add_get("/api/servers", api_servers)
+    app.router.add_get("/healthz", healthz)
+
+    # Static wrapper assets (css/js/icons) and the compiled WASM client.
+    if (WEB_DIR / "assets").is_dir():
+        app.router.add_static("/assets", WEB_DIR / "assets", show_index=False)
+    if CLIENT_DIR.is_dir():
+        app.router.add_static("/client", CLIENT_DIR, show_index=False)
+
+    async def _not_found(request: web.Request) -> web.StreamResponse:
+        # Static host fallback: only SPA-style paths; missing files stay 404.
+        if "." in request.match_info.get("tail", ""):
+            raise web.HTTPNotFound()
+        return _html(WEB_DIR / "index.html")
+
+    # SPA-ish fallback for unknown paths except the API/ws routes.
+    app.router.add_get("/{tail:.*}", _not_found)
+
+    return app
+
+
+def main() -> None:
+    web.run_app(
+        create_app(),
+        host=HOST,
+        port=PORT,
+        access_log=log if os.environ.get("AOS_ACCESS_LOG") == "1" else None,
+        print=None,
+    )
+
+
+if __name__ == "__main__":
+    main()

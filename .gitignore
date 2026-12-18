@@ -1,0 +1,16 @@
+# Local tooling / build artifacts
+relay/.venv/
+relay/pyenet-src/
+emsdk/
+webspades/
+upstream/
+webspades/build-wasm/
+
+# Generated static Pages bundle and temporary clones used for publishing
+dist/
+deploy/9matesu.github.io/
+
+**/__pycache__/
+*.pyc
+.DS_Store
+*.log

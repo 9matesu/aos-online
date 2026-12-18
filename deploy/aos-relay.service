@@ -1,0 +1,23 @@
+# systemd unit for a VPS deployment. Adjust paths/user as needed.
+# Install: cp deploy/aos-relay.service /etc/systemd/system/ && systemctl enable --now aos-relay
+[Unit]
+Description=aos.online relay and web wrapper
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aos
+WorkingDirectory=/opt/aos.online
+Environment=AOS_HOST=127.0.0.1
+Environment=AOS_PORT=8080
+Environment=AOS_TRUST_PROXY=1
+Environment=AOS_MAX_SESSIONS=200
+ExecStart=/opt/aos.online/relay/.venv/bin/python relay/server.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Playing · aos.online</title>
+  <meta name="theme-color" content="#0c0f0d">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/play.css">
+</head>
+<body class="play">
+  <div id="stage">
+    <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+
+    <!-- in-game chrome -->
+    <div class="hud" id="hud">
+      <a class="hud-btn" href="./" id="leaveBtn" title="Leave this server">← <span>Leave</span></a>
+      <span class="hud-server" id="serverLabel">…</span>
+      <span class="hud-grow"></span>
+      <button class="hud-btn" id="fsBtn" type="button" title="Toggle fullscreen">⛶ <span>Fullscreen</span></button>
+    </div>
+
+    <!-- loading / error overlay -->
+    <div class="loader" id="loader">
+      <div class="loader-card">
+        <div class="loader-top">
+          <span class="loader-brand">AOS<span>.ONLINE</span></span>
+          <span class="loader-badge" id="loaderBadge">CONNECTING</span>
+        </div>
+
+        <h1 class="loader-title" id="loaderTitle">Connecting to the server</h1>
+        <p class="loader-server" id="loaderServer"></p>
+
+        <div class="loader-progress" id="progressWrap"><i id="progressFill"></i></div>
+        <p class="loader-status" id="loaderStatus">Loading BetterSpades…</p>
+
+        <ul class="loader-tips" id="loaderTips">
+          <li>Click the game view to capture your mouse. Press <kbd>Esc</kbd> to let it go.</li>
+          <li><kbd>1</kbd> spade · <kbd>2</kbd> block · <kbd>3</kbd> gun · <kbd>4</kbd> grenade</li>
+          <li><kbd>,</kbd> changes team, <kbd>.</kbd> changes weapon, <kbd>T</kbd> opens chat.</li>
+          <li>The first load is about 8&nbsp;MB. After that your browser caches it.</li>
+        </ul>
+
+        <div class="loader-actions" id="loaderActions" hidden>
+          <a class="btn btn-primary" href="./">← Back to servers</a>
+          <button class="btn" id="retryBtn" type="button">Try again</button>
+        </div>
+
+        <p class="loader-legal">BetterSpades · GPLv3 · not affiliated with Jagex</p>
+      </div>
+    </div>
+  </div>
+
+  <noscript><p class="noscript">This game needs JavaScript and WebGL to run.</p></noscript>
+
+  <script src="assets/config.js"></script>
+  <script src="assets/play.js"></script>
+</body>
+</html>
