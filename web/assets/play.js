@@ -162,7 +162,8 @@
   // region up front, then prefer the least-loaded healthy one.
   async function wakeRelay() {
     if (!hasHostedRelay) return true;
-    const deadline = Date.now() + 120000;
+    const started = Date.now();
+    const deadline = started + 120000;
     let round = 0;
     let anyAwake = false;
     while (Date.now() < deadline) {
@@ -176,10 +177,13 @@
           return (a.r.sessions || 0) - (b.r.sessions || 0);
         });
         relayPool.splice(0, relayPool.length, ...order.map((o) => o.p));
-        if (results.every((r) => r.ok)) return true;
-        // One region is up; give a sleeping fallback a little longer, but do
-        // not make players wait forever for a region that may be down.
-        if (Date.now() > deadline - 55000) return true;
+        const healthy = results.filter((r) => r.ok).length;
+        if (healthy === results.length) return true;
+        // Start once at least two regions are awake; additional regions keep
+        // waking in the background of the page load (the list is static, so
+        // only the first usable region matters for this session).
+        if (healthy >= 2 && Date.now() - started > 45000) return true;
+        if (Date.now() > deadline - 20000) return healthy > 0;
       }
       loaderStatus.textContent = `Waking the relay… (${round})`;
       await new Promise((resolve) => setTimeout(resolve, 2500));

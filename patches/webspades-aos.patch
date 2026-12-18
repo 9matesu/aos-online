@@ -11,7 +11,7 @@ index 709478c..32c9a48 100644
      -DENABLE_SDL=OFF \
      -DENABLE_SOUND=ON \
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index ea7849b..035dcbb 100644
+index ea7849b..f691214 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -1,6 +1,6 @@
@@ -22,6 +22,14 @@ index ea7849b..035dcbb 100644
  
  FetchContent_Declare(
  	cglm
+@@ -222,6 +222,7 @@ if(EMSCRIPTEN)
+ 		-lidbfs.js
+ 	)
+ 	target_link_libraries(client libdeflate_static cglm vxl)
++	set_property(TARGET client APPEND PROPERTY LINK_DEPENDS ${BetterSpades_SOURCE_DIR}/src/library_websocket.js)
+ 	target_include_directories(client PRIVATE ${BetterSpades_SOURCE_DIR}/deps)
+ 	set_target_properties(client PROPERTIES
+ 		RUNTIME_OUTPUT_DIRECTORY ${BetterSpades_SOURCE_DIR}/build-wasm/BetterSpades
 diff --git a/src/cameracontroller.c b/src/cameracontroller.c
 index dd713fc..923f5ee 100644
 --- a/src/cameracontroller.c
@@ -74,10 +82,10 @@ index f83a29d..d7957d8 100644
  
  			if(window_time() - local_player_last_damage_timer <= 0.5F && is_local) {
 diff --git a/src/library_websocket.js b/src/library_websocket.js
-index 2445fb7..d761dbc 100644
+index 2445fb7..1ba1194 100644
 --- a/src/library_websocket.js
 +++ b/src/library_websocket.js
-@@ -10,46 +10,106 @@ mergeInto(LibraryManager.library, {
+@@ -10,46 +10,110 @@ mergeInto(LibraryManager.library, {
          Module._ws_recv_queue = [];
          Module._ws_connected = 0;
          Module._ws_connecting = 0;
@@ -139,6 +147,7 @@ index 2445fb7..d761dbc 100644
 +                return;
 +            }
 +            Module._ws_target_index = index;
++            if (typeof console !== 'undefined') console.info('[relay] try ' + index + ' ' + targets[index]);
 +            var advanced = false;
 +            function tryNext() {
 +                if (advanced) return;
@@ -162,6 +171,7 @@ index 2445fb7..d761dbc 100644
 +
 +            socket.onopen = function() {
 +                if (Module._ws_socket !== socket) return;
++                if (typeof console !== 'undefined') console.info('[relay] open ' + index);
 +                Module._ws_connected = 1;
 +                Module._ws_connecting = 0;
 +                Module._ws_opened = 1;
@@ -184,6 +194,7 @@ index 2445fb7..d761dbc 100644
 -        };
 +            socket.onclose = function(evt) {
 +                if (Module._ws_socket !== socket) return;
++                if (typeof console !== 'undefined') console.info('[relay] close ' + index + ' code=' + (evt && evt.code) + ' opened=' + Module._ws_opened);
 +                Module._ws_connected = 0;
 +                if (!Module._ws_opened && index + 1 < targets.length) {
 +                    Module._ws_connecting = 1;
@@ -199,6 +210,7 @@ index 2445fb7..d761dbc 100644
  
 +            socket.onerror = function() {
 +                if (Module._ws_socket !== socket) return;
++                if (typeof console !== 'undefined') console.info('[relay] error ' + index);
 +                if (!Module._ws_opened)
 +                    tryNext();
 +            };
@@ -209,7 +221,7 @@ index 2445fb7..d761dbc 100644
          return 1;
      },
  
-@@ -70,9 +130,13 @@ mergeInto(LibraryManager.library, {
+@@ -70,9 +134,13 @@ mergeInto(LibraryManager.library, {
      ws_recv: function(bufPtr, maxLen) {
          if (Module._ws_recv_queue.length === 0) return 0;
          var pkt = Module._ws_recv_queue.shift();
@@ -226,7 +238,7 @@ index 2445fb7..d761dbc 100644
      },
  
      ws_recv_count: function() {
-@@ -80,6 +144,8 @@ mergeInto(LibraryManager.library, {
+@@ -80,6 +148,8 @@ mergeInto(LibraryManager.library, {
      },
  
      ws_disconnect: function() {
