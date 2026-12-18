@@ -585,6 +585,7 @@ async def healthz(request: web.Request) -> web.Response:
             "sessions": len(sessions),
             "max_sessions": MAX_SESSIONS,
             "connecting": preconnecting,
+            "build": (os.environ.get("RENDER_GIT_COMMIT") or os.environ.get("AOS_BUILD") or "dev")[:7],
         },
         headers=CORS_HEADERS,
     )

@@ -19,6 +19,11 @@ RUN apt-get update \
 # upstream repo with its submodule.
 RUN git clone --depth 1 --recursive https://github.com/piqueserver/pyenet.git /tmp/pyenet
 
+# Cloud providers often run an overlay network whose path MTU is smaller than
+# ENet's 1392-byte default, and some drop fragmented UDP. Keep ENet datagrams
+# comfortably below that so handshakes and map data get through.
+RUN sed -i 's/ENET_HOST_DEFAULT_MTU                  = 1392/ENET_HOST_DEFAULT_MTU                  = 1200/' /tmp/pyenet/enet/include/enet/enet.h
+
 RUN pip wheel --no-cache-dir --wheel-dir /wheels /tmp/pyenet 'aiohttp>=3.10,<4'
 
 # ── Stage 2: minimal runtime ────────────────────────────────────────────────
