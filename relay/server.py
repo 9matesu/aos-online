@@ -173,6 +173,13 @@ async def connect_enet(ip: str, port: int, loop) -> tuple[enet.Host, enet.Peer, 
     per_version = CONNECT_TIMEOUT / 2.0
     for version in (VERSION_075, VERSION_076):
         host = enet.Host(None, 1, 2, 0, 0)
+        # BetterSpades/piqueserver negotiate ENet's range-coder compression.
+        # Without this, servers that compress the CONNECT/VERIFY_CONNECT
+        # handshake (piqueserver does) look unreachable even though they reply.
+        try:
+            host.compress_with_range_coder()
+        except Exception:  # noqa: BLE001
+            log.debug("range coder unavailable", exc_info=True)
         addr = enet.Address(ip.encode("ascii"), port)
         peer = host.connect(addr, 1, version)
         if peer is None:
