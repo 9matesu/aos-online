@@ -1,4 +1,4 @@
-/* aos.online — server browser + join flow */
+/* aos.online — 2012 ace-spades.com/play server list, wired to live relay */
 (() => {
   'use strict';
 
@@ -11,42 +11,27 @@
   const $ = (sel) => document.querySelector(sel);
 
   const rowsEl = $('#serverRows');
-  const searchEl = $('#searchInput');
-  const sortEl = $('#sortSelect');
-  const lastUpdatedEl = $('#lastUpdated');
-  const refreshBtn = $('#refreshBtn');
-  const heroName = $('#heroName');
-  const hintEl = $('#nameHint');
-  const heroForm = $('#heroForm');
-  const quickForm = $('#quickForm');
-  const quickInput = $('#quickInput');
+  const nameInput = $('#playerName');
+  const nameForm = $('#nameForm');
+  const nameMsg = $('#nameMsg');
   const relayPill = $('#relayPill');
   const relayText = $('#relayText');
-  const toastEl = $('#toast');
-  const statServers = $('#statServers');
-  const statPlayers = $('#statPlayers');
+  const refreshBtn = $('#refreshBtn');
+  const quickForm = $('#quickForm');
+  const quickInput = $('#quickInput');
+  const quickMsg = $('#quickMsg');
+  const gameOverlay = $('#gameOverlay');
+  const gameFrame = $('#gameFrame');
+
+  let gameOpen = false;
 
   let servers = [];
-  let filter = 'all';
   let loading = false;
   let lastFetched = 0;
-  let refreshTimer = null;
-  let toastTimer = null;
+  let msgTimer = null;
+  let nameMsgTimer = null;
 
   /* ───────────── helpers ───────────── */
-
-  function toast(message, isError = false) {
-    toastEl.textContent = message;
-    toastEl.classList.toggle('is-error', isError);
-    toastEl.classList.add('is-visible');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove('is-visible'), 3200);
-  }
-
-  function setHint(text, isError = false) {
-    hintEl.textContent = text;
-    hintEl.classList.toggle('is-error', isError);
-  }
 
   function getSavedName() {
     try { return localStorage.getItem(NAME_KEY) || ''; } catch { return ''; }
@@ -60,33 +45,32 @@
     return String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 31);
   }
 
+  function setNameMsg(text, isError = false) {
+    clearTimeout(nameMsgTimer);
+    nameMsg.textContent = text || '';
+    nameMsg.classList.toggle('is-error', Boolean(isError));
+    nameMsg.classList.toggle('is-visible', Boolean(text));
+    if (text) {
+      nameMsgTimer = setTimeout(() => nameMsg.classList.remove('is-visible'), 2600);
+    }
+  }
+
   function validateName(raw, { quiet = false } = {}) {
     const name = cleanName(raw);
     if (!name) {
-      heroName.classList.add('invalid');
-      if (!quiet) setHint('Pick a name first — it can be anything from 1 to 31 characters.', true);
-      heroName.focus();
+      nameInput.classList.add('invalid');
+      if (!quiet) setNameMsg('Pick a name first, then click a server.', true);
+      nameInput.focus();
       return null;
     }
     if (!NAME_RE.test(name)) {
-      heroName.classList.add('invalid');
-      if (!quiet) setHint('Use letters, numbers, spaces and _ - . [ ] ( ) only.', true);
-      heroName.focus();
+      nameInput.classList.add('invalid');
+      if (!quiet) setNameMsg('Letters, numbers, spaces and _ - . [ ] ( ) only.', true);
+      nameInput.focus();
       return null;
     }
-    heroName.classList.remove('invalid');
-    setHint('1–31 characters: letters, numbers, space, underscore, dash or dot. Saved in this browser only.');
+    nameInput.classList.remove('invalid');
     return name;
-  }
-
-  function flagEmoji(code) {
-    if (!/^[A-Za-z]{2}$/.test(code || '')) return '🌐';
-    const cc = code.toUpperCase();
-    return String.fromCodePoint(0x1f1e6 + cc.charCodeAt(0) - 65, 0x1f1e6 + cc.charCodeAt(1) - 65);
-  }
-
-  function isAloha(server) {
-    return /aloha\.pk/i.test(server.name || '') || (server.identifier || '').includes('2172410698');
   }
 
   function normalizeTarget(raw) {
@@ -106,45 +90,48 @@
     return `aos://${m[1]}:32887`;
   }
 
-  function goPlay(serverIdentifier, rawName) {
-    const name = validateName(rawName);
+  function playUrl(target, rawName) {
+    const name = cleanName(rawName);
+    return `play.html?server=${encodeURIComponent(target)}${name ? `&name=${encodeURIComponent(name)}` : ''}`;
+  }
+
+  function openGame(target, name) {
+    gameOverlay.hidden = false;
+    document.body.classList.add('is-playing');
+    gameFrame.src = `${playUrl(target, name)}&embed=1`;
+    gameOpen = true;
+    try { gameFrame.focus(); } catch { /* ignore */ }
+  }
+
+  function closeGame() {
+    if (!gameOpen) return;
+    gameOpen = false;
+    gameOverlay.hidden = true;
+    document.body.classList.remove('is-playing');
+    gameFrame.src = 'about:blank';
+    loadServers();
+    checkRelay();
+  }
+
+  function joinServer(ev, serverIdentifier) {
+    if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (typeof ev.button === 'number' && ev.button !== 0))) return;
+    if (ev) ev.preventDefault();
+    const name = validateName(nameInput.value);
     if (!name) return;
     const target = normalizeTarget(serverIdentifier);
-    if (!target) { toast('That server address does not look right.', true); return; }
+    if (!target) return;
     saveName(name);
-    const url = `play.html?server=${encodeURIComponent(target)}&name=${encodeURIComponent(name)}`;
-    window.location.assign(url);
+    openGame(target, name);
+  }
+
+  function fetchTimeout(url, ms) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    return fetch(url, { cache: 'no-store', headers: { Accept: 'application/json' }, signal: ctrl.signal })
+      .finally(() => clearTimeout(timer));
   }
 
   /* ───────────── rendering ───────────── */
-
-  function filteredSorted() {
-    const q = (searchEl.value || '').trim().toLowerCase();
-    let list = servers.filter((s) => {
-      if (filter === 'aloha' && !isAloha(s)) return false;
-      if (filter === 'community' && isAloha(s)) return false;
-      if (filter === 'active' && !(s.players_current > 0)) return false;
-      if (q) {
-        const hay = `${s.name} ${s.map} ${s.game_mode} ${s.country}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-
-    const byPlayers = (a, b) =>
-      (b.players_current - a.players_current) ||
-      (a.latency - b.latency) ||
-      a.name.localeCompare(b.name);
-
-    const sorters = {
-      players: byPlayers,
-      ping: (a, b) => (a.latency - b.latency) || byPlayers(a, b),
-      name: (a, b) => a.name.localeCompare(b.name),
-      map: (a, b) => (a.map || '').localeCompare(b.map || '') || byPlayers(a, b),
-    };
-    list.sort(sorters[sortEl.value] || byPlayers);
-    return list;
-  }
 
   function make(tag, className, text) {
     const el = document.createElement(tag);
@@ -153,118 +140,147 @@
     return el;
   }
 
-  function renderRow(s) {
-    const row = make('div', 'srv-row' + (s.players_current > 0 ? '' : ' is-empty'));
-    row.setAttribute('role', 'row');
-    row.tabIndex = 0;
-    row.setAttribute('aria-label', `Join ${s.name}`);
-
-    // Server name + badge
-    const nameCell = make('div', 'srv-name-cell');
-    const aloha = isAloha(s);
-    nameCell.append(make('span', 'srv-badge' + (aloha ? ' is-aloha' : ''), aloha ? 'aloha.pk' : 'community'));
-    nameCell.append(make('span', 'srv-name', s.name || 'Unnamed server'));
-    row.append(nameCell);
-
-    // Players
-    const players = make('div', 'players');
-    const num = make('span', 'players-num');
-    const cur = make('b', '', String(s.players_current));
-    const max = make('span', '', `/${s.players_max}`);
-    num.append(cur, max);
-    const bar = make('span', 'pbar');
-    const fill = make('i');
-    const pct = s.players_max > 0 ? Math.max(0, Math.min(100, (s.players_current / s.players_max) * 100)) : 0;
-    fill.style.width = `${pct}%`;
-    bar.append(fill);
-    players.append(num, bar);
-    row.append(players);
-
-    // Map / mode / region / ping
-    row.append(make('span', 'srv-map', s.map || '—'));
-    row.append(make('span', 'srv-mode', s.game_mode || '—'));
-
-    const region = make('span', 'srv-region');
-    region.append(make('span', '', flagEmoji(s.country)));
-    region.append(make('span', '', (s.country || '??').toUpperCase()));
-    row.append(region);
-
-    const ping = make('span', 'srv-ping', s.latency > 0 ? `${s.latency} ms` : '—');
-    row.append(ping);
-
-    const join = make('span', 'join-btn', 'Join →');
-    row.append(join);
-
-    row.addEventListener('click', () => goPlay(s.identifier, heroName.value));
-    row.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goPlay(s.identifier, heroName.value); }
-    });
-
-    return row;
-  }
-
-  function render() {
-    const list = filteredSorted();
+  function setTableMessage(text, { isError = false, retry = false } = {}) {
     rowsEl.replaceChildren();
-
-    if (!servers.length) {
-      const empty = make('div', 'srv-empty-state', loading ? 'Loading servers…' : 'No servers in the list right now. Try Refresh in a moment.');
-      rowsEl.append(empty);
-      return;
+    const tr = make('tr');
+    const td = make('td', 'table-msg' + (isError ? ' is-error' : ''), text);
+    td.colSpan = 6;
+    if (retry) {
+      td.append(' ');
+      const btn = make('button', 'retry-link', 'Retry');
+      btn.type = 'button';
+      btn.addEventListener('click', () => loadServers(true));
+      td.append(btn);
     }
-    if (!list.length) {
-      rowsEl.append(make('div', 'srv-empty-state', 'No servers match that filter. Try “All”.'));
-      return;
-    }
-    const frag = document.createDocumentFragment();
-    for (const s of list) frag.append(renderRow(s));
-    rowsEl.append(frag);
+    tr.append(td);
+    rowsEl.append(tr);
   }
 
   function renderLoading() {
     rowsEl.replaceChildren();
-    for (let i = 0; i < 5; i++) rowsEl.append(make('div', 'srv-skeleton'));
-  }
-
-  function renderError(message) {
-    rowsEl.replaceChildren();
-    const box = make('div', 'srv-error');
-    box.append(make('strong', '', 'Could not load the server list'));
-    box.append(make('span', '', message || 'The master list may be down. Try again in a moment.'));
-    const btn = make('button', 'btn btn-small', 'Retry');
-    btn.type = 'button';
-    btn.style.marginTop = '14px';
-    btn.addEventListener('click', () => loadServers(true));
-    box.append(document.createElement('br'), btn);
-    rowsEl.append(box);
-  }
-
-  function updateStats() {
-    const totalPlayers = servers.reduce((sum, s) => sum + (s.players_current || 0), 0);
-    statServers.textContent = servers.length ? String(servers.length) : '–';
-    statPlayers.textContent = servers.length ? String(totalPlayers) : '–';
-
-    if (lastFetched) {
-      const secs = Math.max(0, Math.round((Date.now() - lastFetched) / 1000));
-      lastUpdatedEl.textContent = secs < 5 ? 'updated just now' :
-        secs < 60 ? `updated ${secs}s ago` : `updated ${Math.round(secs / 60)}m ago`;
+    for (let i = 0; i < 6; i++) {
+      const tr = make('tr', 'srv-skeleton');
+      for (let c = 0; c < 6; c++) {
+        const td = make('td');
+        td.append(make('span', 'skel-bar', c === 4 || c === 5 ? '···········' : '·····'));
+        tr.append(td);
+      }
+      rowsEl.append(tr);
     }
   }
 
+  function flagCell(country) {
+    const cc = String(country || '').toUpperCase();
+    if (!/^[A-Z]{2}$/.test(cc)) return make('span', 'flag-fallback', '??');
+    const img = document.createElement('img');
+    img.className = 'flag';
+    img.src = `https://flagcdn.com/w20/${cc.toLowerCase()}.png`;
+    img.srcset = `https://flagcdn.com/w40/${cc.toLowerCase()}.png 2x`;
+    img.width = 20;
+    img.height = 15;
+    img.alt = cc;
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    img.addEventListener('error', () => {
+      img.replaceWith(make('span', 'flag-fallback', cc));
+    });
+    return img;
+  }
+
+  function renderRow(s) {
+    const tr = make('tr', 'srv');
+    tr.tabIndex = 0;
+    tr.dataset.target = s.identifier;
+    tr.setAttribute('aria-label', `Join ${s.name || 'server'}`);
+
+    tr.append(make('td', 'cell-slots', `${s.players_current}/${s.players_max}`));
+    tr.append(make('td', 'cell-ping', s.latency > 0 ? String(s.latency) : '—'));
+
+    const countryTd = make('td', 'cell-country');
+    countryTd.append(flagCell(s.country));
+    tr.append(countryTd);
+
+    tr.append(make('td', 'cell-mode', (s.game_mode || '—').toLowerCase()));
+    tr.append(make('td', 'cell-map', s.map || '—'));
+
+    const nameTd = make('td', 'cell-name');
+    const link = make('a', 'srv-link', s.name || 'Unnamed server');
+    link.href = playUrl(s.identifier, nameInput.value);
+    link.title = `${s.identifier} — click to play in your browser`;
+    link.addEventListener('click', (e) => joinServer(e, s.identifier));
+    link.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
+    nameTd.append(link);
+    tr.append(nameTd);
+
+    tr.addEventListener('click', (e) => joinServer(e, s.identifier));
+    tr.addEventListener('keydown', (e) => {
+      if (e.target !== tr) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        joinServer(e, s.identifier);
+      }
+    });
+    return tr;
+  }
+
+  function syncLinks() {
+    const name = cleanName(nameInput.value);
+    rowsEl.querySelectorAll('a.srv-link').forEach((a) => {
+      const row = a.closest('tr');
+      const target = row && row.dataset.target;
+      if (target) a.href = playUrl(target, name);
+    });
+  }
+
+  function sortedServers() {
+    return servers.slice().sort((a, b) =>
+      (b.players_current - a.players_current) ||
+      (a.latency - b.latency) ||
+      a.name.localeCompare(b.name));
+  }
+
+  function render() {
+    if (!servers.length) {
+      setTableMessage('No servers in the list right now.', { retry: true });
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const s of sortedServers()) frag.append(renderRow(s));
+    rowsEl.replaceChildren(frag);
+  }
+
   /* ───────────── data ───────────── */
+
+  async function checkRelay() {
+    try {
+      const res = await fetchTimeout(`${API_BASE}/healthz`, 10000);
+      if (!res.ok) throw new Error('bad status');
+      const data = await res.json();
+      if (!data.ok) throw new Error('not ok');
+      relayPill.classList.add('is-online');
+      relayPill.classList.remove('is-offline');
+      const n = Number(data.sessions) || 0;
+      relayText.textContent = `relay online${n ? ` · ${n} in game` : ''}`;
+    } catch {
+      relayPill.classList.add('is-offline');
+      relayPill.classList.remove('is-online');
+      relayText.textContent = 'relay unreachable';
+    }
+  }
 
   async function loadServers(manual = false, attempt = 1) {
     if (loading) return;
     loading = true;
     refreshBtn.disabled = true;
-    refreshBtn.querySelector('.refresh-icon').classList.add('spinning');
+    refreshBtn.classList.add('is-loading');
+
     if (!servers.length) {
-      renderLoading();
-      if (attempt > 1) lastUpdatedEl.textContent = 'waking relay…';
+      if (attempt > 1) setTableMessage('Waking the relay…');
+      else renderLoading();
     }
 
     try {
-      const res = await fetch(`${API_BASE}/api/servers`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      const res = await fetchTimeout(`${API_BASE}/api/servers`, 20000);
       if (!res.ok) throw new Error(`list responded ${res.status}`);
       const data = await res.json();
       const list = Array.isArray(data.servers) ? data.servers : [];
@@ -280,69 +296,63 @@
       })).filter((s) => /^aos:\/\//.test(s.identifier));
       lastFetched = Date.now();
       render();
-      updateStats();
       checkRelay();
-      if (manual) toast(`Refreshed — ${servers.length} servers listed.`);
+      if (manual) {
+        clearTimeout(msgTimer);
+        refreshBtn.textContent = '✓ updated';
+        msgTimer = setTimeout(() => { refreshBtn.textContent = '↻ refresh'; }, 1400);
+      }
     } catch (err) {
       if (servers.length) {
-        toast('Could not refresh the server list. Showing the last known list.', true);
+        /* keep showing the last known list */
       } else if (attempt < 8) {
-        // Free cloud relays sleep when idle and take ~30-60s to wake.
-        lastUpdatedEl.textContent = 'waking relay…';
-        setTimeout(() => loadServers(false, attempt + 1), 3500);
+        // Free cloud relays sleep when idle and take ~30–60 s to wake.
+        clearTimeout(msgTimer);
+        loading = false;
+        refreshBtn.disabled = false;
+        refreshBtn.classList.remove('is-loading');
+        setTableMessage(`Waking the relay… (${attempt})`);
+        msgTimer = setTimeout(() => loadServers(false, attempt + 1), 3500);
         return;
       } else {
-        renderError(err && err.message ? err.message : '');
+        setTableMessage('Could not load the server list.', { isError: true, retry: true });
       }
     } finally {
       loading = false;
       refreshBtn.disabled = false;
-      refreshBtn.querySelector('.refresh-icon').classList.remove('spinning');
-    }
-  }
-
-  async function checkRelay() {
-    try {
-      const res = await fetch(`${API_BASE}/healthz`, { cache: 'no-store' });
-      if (!res.ok) throw new Error('bad status');
-      const data = await res.json();
-      if (!data.ok) throw new Error('not ok');
-      relayPill.classList.add('is-online');
-      relayPill.classList.remove('is-offline');
-      const n = Number(data.sessions) || 0;
-      relayText.textContent = `relay online${n ? ` · ${n} in game` : ''}`;
-    } catch {
-      relayPill.classList.add('is-offline');
-      relayPill.classList.remove('is-online');
-      relayText.textContent = 'relay unreachable';
+      refreshBtn.classList.remove('is-loading');
     }
   }
 
   /* ───────────── events ───────────── */
 
-  heroForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const name = validateName(heroName.value);
-    if (!name) return;
-    saveName(name);
-    document.getElementById('servers').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    searchEl.focus({ preventScroll: true });
-    toast(`Name saved: ${name}. Pick a server to join.`);
+  nameInput.addEventListener('input', () => {
+    nameInput.classList.remove('invalid');
+    nameMsg.classList.remove('is-visible');
   });
 
-  heroName.addEventListener('input', () => {
-    heroName.classList.remove('invalid');
-    const raw = cleanName(heroName.value);
-    if (raw && !NAME_RE.test(raw)) {
-      setHint('Use letters, numbers, spaces and _ - . [ ] ( ) only.', true);
-    } else {
-      setHint('1–31 characters: letters, numbers, space, underscore, dash or dot. Saved in this browser only.');
+  nameInput.addEventListener('blur', () => {
+    const raw = cleanName(nameInput.value);
+    if (raw) nameInput.value = raw;
+    if (!raw) {
+      try { localStorage.removeItem(NAME_KEY); } catch { /* ignore */ }
+      syncLinks();
+      return;
+    }
+    syncLinks();
+    if (NAME_RE.test(raw)) {
+      saveName(raw);
+      setNameMsg('Name saved.', false);
     }
   });
 
-  heroName.addEventListener('blur', () => {
-    const raw = cleanName(heroName.value);
-    if (raw) heroName.value = raw;
+  nameForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = validateName(nameInput.value);
+    if (!name) return;
+    saveName(name);
+    setNameMsg('Name saved — click a server below.', false);
+    nameInput.blur();
   });
 
   quickForm.addEventListener('submit', (e) => {
@@ -350,52 +360,66 @@
     const target = normalizeTarget(quickInput.value);
     if (!target) {
       quickInput.classList.add('invalid');
-      toast('Type an address like aos://2172410698:32000 or 74.91.124.129:32000', true);
+      quickMsg.textContent = 'Use aos://2172410698:32000 or ip:port';
+      quickInput.focus();
       return;
     }
     quickInput.classList.remove('invalid');
-    goPlay(target, heroName.value);
+    quickMsg.textContent = '';
+    const name = validateName(nameInput.value);
+    if (!name) return;
+    saveName(name);
+    openGame(target, name);
   });
 
-  quickInput.addEventListener('input', () => quickInput.classList.remove('invalid'));
-
-  searchEl.addEventListener('input', render);
-  sortEl.addEventListener('change', render);
-
-  document.querySelectorAll('.chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      document.querySelectorAll('.chip').forEach((c) => c.classList.remove('is-active'));
-      chip.classList.add('is-active');
-      filter = chip.dataset.filter || 'all';
-      render();
-    });
+  quickInput.addEventListener('input', () => {
+    quickInput.classList.remove('invalid');
+    quickMsg.textContent = '';
   });
 
-  refreshBtn.addEventListener('click', () => loadServers(true));
+  nameInput.addEventListener('input', syncLinks);
+
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin) return;
+    if (e.data && e.data.type === 'aos:leave') closeGame();
+  });
+
+  refreshBtn.addEventListener('click', () => {
+    refreshBtn.textContent = '↻ refresh';
+    loadServers(true);
+    checkRelay();
+  });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') { loadServers(); checkRelay(); }
+    if (document.visibilityState === 'visible') {
+      loadServers();
+      checkRelay();
+    }
   });
 
   /* ───────────── boot ───────────── */
 
   const saved = getSavedName();
-  if (saved) {
-    heroName.value = saved;
-    heroName.classList.remove('invalid');
+  if (saved) nameInput.value = saved;
+
+  // Deep link: /aos/?server=aos://...&name=X opens the game on top of the page.
+  const bootParams = new URLSearchParams(location.search);
+  const bootServer = normalizeTarget(bootParams.get('server'));
+  if (bootServer) {
+    const bootName = cleanName(bootParams.get('name')) || saved || 'Player';
+    nameInput.value = bootName;
+    openGame(bootServer, bootName);
   }
 
-  renderLoading();
   loadServers();
   checkRelay();
-  updateStats();
 
-  refreshTimer = setInterval(() => {
-    if (document.visibilityState === 'visible') { loadServers(); checkRelay(); updateStats(); }
+  setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      loadServers();
+      checkRelay();
+    }
   }, REFRESH_MS);
 
-  // Keep "updated Xs ago" fresh without refetching.
-  setInterval(updateStats, 1000);
-
-  window.__aos = { loadServers, checkRelay, getServers: () => servers };
+  window.__aos = { loadServers, checkRelay, getServers: () => servers, getLastFetched: () => lastFetched };
 })();

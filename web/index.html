@@ -3,273 +3,139 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>aos.online — Ace of Spades in your browser</title>
-  <meta name="description" content="Play classic Ace of Spades 0.75 in your browser. BetterSpades compiled to WebAssembly. Join aloha.pk and Build and Shoot servers with no download or install.">
-  <meta name="theme-color" content="#0c0f0d">
-  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <title>Ace of Spades - Play</title>
+  <meta name="description" content="Play classic Ace of Spades Beta 0.75 in your browser. Live Build and Shoot / aloha.pk server list from 2012's ace-spades.com/play, recreated 1:1 with BetterSpades WebAssembly.">
+  <meta name="theme-color" content="#1c2e16">
+  <link rel="icon" href="assets/retro/aos-download.png" type="image/png">
+  <link rel="preload" href="assets/fonts/Tiny5-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
-  <a class="skip" href="#servers">Skip to servers</a>
+  <div class="page">
+    <header class="site-head">
+      <a class="banner" href="./" aria-label="Ace of Spades home">
+        <img src="assets/retro/banner.png" width="946" height="178" alt="Ace of Spades">
+      </a>
+      <div class="nav-row">
+        <nav class="site-nav" aria-label="Primary">
+          <a href="#about">About</a>
+          <a href="#news">News</a>
+          <a href="#gallery">Gallery</a>
+          <a class="is-active" href="./" aria-current="page">Play</a>
+          <a href="#links">Links</a>
+          <a href="#forums">Forums</a>
+        </nav>
+        <div class="nav-tools">
+          <span class="relay-pill" id="relayPill" title="WebSocket relay status">
+            <span class="dot" aria-hidden="true"></span><span id="relayText">checking relay…</span>
+          </span>
+          <button class="relay-refresh" id="refreshBtn" type="button" title="Refresh the server list">↻ refresh</button>
+        </div>
+      </div>
+    </header>
 
-  <header class="nav">
-    <a class="brand" href="./" aria-label="aos.online home">
-      <span class="brand-cube" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-      <span class="brand-word">AOS<span>.ONLINE</span></span>
-    </a>
-    <nav class="nav-links" aria-label="Primary">
-      <a href="#servers">Servers</a>
-      <a href="#controls">Controls</a>
-      <a href="#faq">FAQ</a>
-    </nav>
-    <div class="relay-pill" id="relayPill" title="WebSocket relay status">
-      <span class="dot"></span><span id="relayText">checking relay…</span>
-    </div>
-  </header>
+    <div class="cols">
+      <main class="panel main-panel">
+        <div class="title-row">
+          <h1>Play</h1>
+          <form class="name-form" id="nameForm" autocomplete="off">
+            <label for="playerName">Name:</label>
+            <input id="playerName" name="name" type="text" maxlength="31" spellcheck="false"
+                   placeholder="SgtDigger" aria-describedby="nameMsg">
+            <span class="name-msg" id="nameMsg" role="status" aria-live="polite"></span>
+          </form>
+        </div>
 
-  <main>
-    <!-- ───────────────────────── HERO ───────────────────────── -->
-    <section class="hero wrap">
-      <div class="hero-copy">
-        <p class="eyebrow"><span class="eyebrow-dot"></span> Classic Ace of Spades 0.75 · runs in WebAssembly</p>
-        <h1>Pick a server.<br>Pick a name.<br><em>Dig in.</em></h1>
-        <p class="lede">
-          The voxel shooter you remember, compiled from the open-source BetterSpades
-          client and running right in your browser tab. No download. No installer.
-          No launcher. Just pick a server and spawn.
-        </p>
+        <div class="cta" id="about">
+          <h2 class="cta-green"><a href="#servers">PLAY BETA 0.75 HERE!</a></h2>
+          <p class="cta-sub">Find the latest pyspades server <a class="red" href="#servers">HERE</a></p>
+          <p class="cta-tag">We were all Deuces once – Check out the <a class="red" href="https://github.com/9matesu/aos-online#readme" target="_blank" rel="noopener">AoS Newbie Guide</a></p>
+        </div>
 
-        <form class="join" id="heroForm" autocomplete="off">
-          <label class="field">
-            <span class="field-label">In-game name</span>
-            <input id="heroName" name="name" type="text" maxlength="31" spellcheck="false"
-                   placeholder="e.g. SgtDigger" aria-describedby="nameHint">
-          </label>
-          <button class="btn btn-primary" type="submit">Browse servers <span aria-hidden="true">→</span></button>
+        <div class="table-wrap" id="servers">
+          <table class="server-table">
+            <colgroup>
+              <col class="c-slots">
+              <col class="c-ping">
+              <col class="c-country">
+              <col class="c-mode">
+              <col class="c-map">
+              <col class="c-name">
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col">Slots</th>
+                <th scope="col">Ping</th>
+                <th scope="col">Country</th>
+                <th scope="col">Mode</th>
+                <th scope="col">Map</th>
+                <th scope="col">Name</th>
+              </tr>
+            </thead>
+            <tbody id="serverRows">
+              <tr><td class="table-msg" colspan="6">Loading servers…</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <form class="localhost" id="quickForm" autocomplete="off">
+          <label for="quickInput">Localhost Connect:</label>
+          <input id="quickInput" type="text" spellcheck="false"
+                 placeholder="aos://2172410698:32000 or 74.91.124.129:32000"
+                 aria-label="Server address">
+          <button type="submit">Connect</button>
+          <span class="quick-msg" id="quickMsg" role="status" aria-live="polite"></span>
         </form>
-        <p class="hint" id="nameHint">1–31 characters: letters, numbers, space, underscore, dash or dot. Saved in this browser only.</p>
+      </main>
 
-        <form class="quick" id="quickForm" autocomplete="off">
-          <span class="quick-label">Quick connect</span>
-          <input id="quickInput" type="text" spellcheck="false" placeholder="aos://2172410698:32000 or 74.91.124.129:32000" aria-label="Server address">
-          <button class="btn btn-ghost" type="submit">Go</button>
-        </form>
-      </div>
+      <aside class="side" aria-label="Sidebar">
+        <section class="side-box" id="links">
+          <h3 class="side-title">Download Now (5.5mb)</h3>
+          <div class="side-body dl-body">
+            <a href="#servers" class="dl-link" title="Play right here in your browser — no download needed">
+              <img src="assets/retro/aos-download.png" width="118" height="115" alt="Ace of Spades">
+            </a>
+          </div>
+        </section>
 
-      <div class="hero-visual">
-        <figure class="shot">
-          <img src="assets/screens/hero.png" alt="BetterSpades screenshot: a voxel street with a rifle in the foreground" width="1920" height="1080" fetchpriority="high">
-          <figcaption>
-            <span class="tag tag-live"><span class="dot"></span> BetterSpades · WebAssembly</span>
-            <span class="tag">protocol 0.75</span>
-          </figcaption>
-        </figure>
-        <div class="stat-strip" aria-label="Game facts">
-          <div class="stat"><strong>0</strong><span>downloads</span></div>
-          <div class="stat"><strong id="statServers">–</strong><span>servers listed</span></div>
-          <div class="stat"><strong id="statPlayers">–</strong><span>players online</span></div>
-          <div class="stat"><strong>GPLv3</strong><span>open source</span></div>
-        </div>
-      </div>
-    </section>
+        <section class="side-box" id="forums">
+          <h3 class="side-title">Twitter</h3>
+          <div class="side-body tw-body">
+            <a class="tw-link" href="https://twitter.com/" target="_blank" rel="noopener">Follow Me on Twitter</a>
+          </div>
+        </section>
 
-    <!-- ───────────────────────── SERVERS ───────────────────────── -->
-    <section class="servers wrap" id="servers">
-      <div class="section-head">
-        <div>
-          <p class="kicker">Live from the Build and Shoot master list</p>
-          <h2>Server browser</h2>
-        </div>
-        <div class="servers-meta">
-          <span id="lastUpdated">waiting for the list…</span>
-          <button class="btn btn-small" id="refreshBtn" type="button" title="Refresh the server list">
-            <span class="refresh-icon" aria-hidden="true">↻</span> Refresh
-          </button>
-        </div>
-      </div>
-
-      <div class="toolbar">
-        <label class="search">
-          <span class="sr-only">Search servers</span>
-          <span aria-hidden="true" class="search-icon">⌕</span>
-          <input id="searchInput" type="search" placeholder="Search by server, map or mode…" spellcheck="false">
-        </label>
-        <div class="chips" role="group" aria-label="Filter servers">
-          <button class="chip is-active" data-filter="all" type="button">All</button>
-          <button class="chip" data-filter="aloha" type="button">aloha.pk</button>
-          <button class="chip" data-filter="community" type="button">Community</button>
-          <button class="chip" data-filter="active" type="button">With players</button>
-        </div>
-        <label class="select-wrap">
-          <span class="sr-only">Sort servers</span>
-          <select id="sortSelect">
-            <option value="players">Most players</option>
-            <option value="ping">Lowest ping</option>
-            <option value="name">Name A–Z</option>
-            <option value="map">Map A–Z</option>
-          </select>
-        </label>
-      </div>
-
-      <div class="server-table" role="table" aria-label="Ace of Spades servers">
-        <div class="srv-head" role="row">
-          <span role="columnheader">Server</span>
-          <span role="columnheader">Players</span>
-          <span role="columnheader">Map</span>
-          <span role="columnheader">Mode</span>
-          <span role="columnheader">Region</span>
-          <span role="columnheader">Ping</span>
-          <span role="columnheader"><span class="sr-only">Join</span></span>
-        </div>
-        <div id="serverRows" class="srv-body" role="rowgroup" aria-live="polite">
-          <div class="srv-skeleton"></div>
-          <div class="srv-skeleton"></div>
-          <div class="srv-skeleton"></div>
-          <div class="srv-skeleton"></div>
-        </div>
-      </div>
-      <p class="table-note">Servers come straight from <code>services.buildandshoot.com</code>. If one won't connect, it may be full, down, or rejecting frozen/relayed clients — try another.</p>
-    </section>
-
-    <!-- ───────────────────────── HOW TO PLAY ───────────────────────── -->
-    <section class="howto wrap" id="controls">
-      <div class="section-head">
-        <div>
-          <p class="kicker">Sixty seconds to your first block</p>
-          <h2>How to play</h2>
-        </div>
-      </div>
-
-      <div class="howto-grid">
-        <article class="card step-card">
-          <span class="step-num">01</span>
-          <h3>Pick a server</h3>
-          <p>Choose a server above and type a name. The game loads in the same tab and connects through our relay to the real server.</p>
-        </article>
-        <article class="card step-card">
-          <span class="step-num">02</span>
-          <h3>Pick a team &amp; class</h3>
-          <p>Press <kbd>,</kbd> to change team and <kbd>.</kbd> to change weapon after you spawn. Click the game once to capture your mouse.</p>
-        </article>
-        <article class="card step-card">
-          <span class="step-num">03</span>
-          <h3>Dig, build, shoot</h3>
-          <p><kbd>1</kbd> spade digs blocks, <kbd>2</kbd> places them, <kbd>3</kbd> is your gun, <kbd>4</kbd> throws a grenade. Hold left click to use the tool.</p>
-        </article>
-      </div>
-
-      <div class="controls-grid">
-        <div class="card controls-card">
-          <h3>Default controls</h3>
-          <ul class="keys">
-            <li><span class="keys-label">Move</span><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span></li>
-            <li><span class="keys-label">Jump / sprint</span><span><kbd>Space</kbd> / <kbd>Shift</kbd></span></li>
-            <li><span class="keys-label">Crouch / sneak</span><span><kbd>Ctrl</kbd> / <kbd>V</kbd></span></li>
-            <li><span class="keys-label">Use tool / fire</span><span><kbd>Left click</kbd></span></li>
-            <li><span class="keys-label">Spade · block · gun · grenade</span><span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd></span></li>
-            <li><span class="keys-label">Reload</span><span><kbd>R</kbd></span></li>
-            <li><span class="keys-label">Pick color</span><span><kbd>E</kbd></span></li>
-            <li><span class="keys-label">Change team / weapon</span><span><kbd>,</kbd> / <kbd>.</kbd></span></li>
-            <li><span class="keys-label">Map / scores</span><span><kbd>M</kbd> / <kbd>Tab</kbd></span></li>
-            <li><span class="keys-label">Chat / command</span><span><kbd>T</kbd> / <kbd>/</kbd></span></li>
-            <li><span class="keys-label">Fullscreen / menu</span><span><kbd>F11</kbd> / <kbd>Esc</kbd></span></li>
-          </ul>
-        </div>
-
-        <div class="card tips-card">
-          <h3>Good to know</h3>
-          <ul class="ticks">
-            <li><strong>Your mouse is captured.</strong> Click the game view to lock it in. Press <kbd>Esc</kbd> to release it; click the view again to keep playing.</li>
-            <li><strong>Best on desktop.</strong> The controls need a keyboard and mouse; a phone or tablet isn't supported yet.</li>
-            <li><strong>Give the relay a second.</strong> Connecting takes a moment while we open the ENet session to the game server.</li>
-            <li><strong>Server names are theirs.</strong> The server list is run by the community, not by us.</li>
-          </ul>
-          <figure class="shot shot-small">
-            <img src="assets/screens/tower.png" alt="BetterSpades screenshot: voxel tower with a rifle in the foreground" width="800" height="600" loading="lazy">
-          </figure>
-        </div>
-      </div>
-    </section>
-
-    <!-- ───────────────────────── FAQ / ABOUT ───────────────────────── -->
-    <section class="faq wrap" id="faq">
-      <div class="section-head">
-        <div>
-          <p class="kicker">The fine print, in plain language</p>
-          <h2>About aos.online</h2>
-        </div>
-      </div>
-
-      <div class="faq-grid">
-        <details open>
-          <summary>Is this the actual game?</summary>
-          <p>It's <a href="https://github.com/xtreme8000/BetterSpades" rel="noopener">BetterSpades</a>, an open-source
-          reimplementation of the classic Ace of Spades 0.75 client, compiled to WebAssembly with Emscripten.
-          Same voxel maps, same digging and building, same weapons, same protocol as the servers people still play on.</p>
-        </details>
-        <details>
-          <summary>Why is there a relay?</summary>
-          <p>Browsers can't open raw UDP sockets, and Ace of Spades servers speak ENet over UDP. So the browser
-          talks WebSocket to our relay, and the relay speaks real ENet to the game server. The server just sees
-          another normal client.</p>
-        </details>
-        <details>
-          <summary>Does it work on my Mac?</summary>
-          <p>If you have a modern Safari, Chrome, Firefox or Edge with WebGL 2, yes. Nothing is installed on your
-          computer — no game files, no launcher. The whole client is about 8&nbsp;MB on first load.</p>
-        </details>
-        <details>
-          <summary>Can I join aloha.pk and Build and Shoot servers?</summary>
-          <p>Yes — that's the whole point. Pick any server from the list. Some servers use mods or settings that
-          classic 0.75 clients don't support, and a few may refuse relayed connections; just try another one.</p>
-        </details>
-        <details>
-          <summary>Is it free? Is it legal?</summary>
-          <p>BetterSpades is free software under the GNU GPL v3. The client source and the relay are open. Ace of
-          Spades was created by Ben Aksoy; we're not affiliated with him, Jagex, or the original game's rights
-          holders. We don't ship anything from the original retail game.</p>
-        </details>
-        <details>
-          <summary>Why do I need to click the screen?</summary>
-          <p>Browsers only allow mouse capture after a click, and pointer lock is how an FPS reads mouse movement.
-          Click the game view once and it feels like any desktop shooter.</p>
-        </details>
-      </div>
-    </section>
-  </main>
-
-  <footer class="footer">
-    <div class="wrap footer-inner">
-      <div class="footer-brand">
-        <span class="brand-word">AOS<span>.ONLINE</span></span>
-        <p>A browser wrapper around <a href="https://github.com/xtreme8000/BetterSpades" rel="noopener">BetterSpades</a>
-        and the <a href="https://github.com/rs-v/WebSpades" rel="noopener">WebSpades</a> WebAssembly port.</p>
-      </div>
-      <div class="footer-links">
-        <div>
-          <h4>Project</h4>
-          <a href="https://github.com/xtreme8000/BetterSpades" rel="noopener">BetterSpades</a>
-          <a href="https://github.com/rs-v/WebSpades" rel="noopener">WebSpades</a>
-          <a href="https://github.com/piqueserver/piqueserver" rel="noopener">piqueserver</a>
-          <a href="https://www.buildandshoot.com" rel="noopener">Build and Shoot</a>
-        </div>
-        <div>
-          <h4>Play</h4>
-          <a href="#servers">Server browser</a>
-          <a href="#controls">Controls</a>
-          <a href="#faq">FAQ</a>
-        </div>
-      </div>
+        <section class="side-box" id="news">
+          <h3 class="side-title">Recent Posts</h3>
+          <div class="side-body posts-body">
+            <ul class="posts">
+              <li><a href="#servers">Ace of Spades now playable in your browser!</a></li>
+              <li><a href="https://github.com/9matesu/aos-online" target="_blank" rel="noopener">Ace of Spades Trailer Competition!</a></li>
+            </ul>
+          </div>
+        </section>
+      </aside>
     </div>
-    <div class="wrap footer-legal">
-      <p>BetterSpades © its contributors, licensed under GPLv3. Screenshots from the BetterSpades project.
-      Ace of Spades is a trademark of its respective owners. This is a fan-made, non-commercial project and is
-      not affiliated with or endorsed by Jagex or the original Ace of Spades authors.</p>
-    </div>
-  </footer>
 
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <footer class="site-foot" id="gallery">
+      <span class="foot-left">© 2011 Ben Aksoy for <a href="https://github.com/9matesu/aos-online" target="_blank" rel="noopener">SoCa Studios</a></span>
+      <a class="foot-mid" href="./">Ace of Spades</a>
+      <span class="foot-right"><a class="dim" href="#servers">Suffusion theme by</a> <a href="#servers">Sayontan Sinha</a></span>
+    </footer>
+    <p class="foot-legal">Browser port — BetterSpades (GPLv3) · unaffiliated fan project · no download, no install</p>
+  </div>
+
+  <noscript>
+    <p class="noscript">Ace of Spades in the browser needs JavaScript and WebGL. Enable JavaScript and reload.</p>
+  </noscript>
+
+  <!-- In-page game: a server click launches the WASM client right here on /aos/ -->
+  <div class="game-overlay" id="gameOverlay" hidden>
+    <iframe id="gameFrame" class="game-frame" title="Ace of Spades in your browser"
+            allow="fullscreen; autoplay; gamepad" allowfullscreen></iframe>
+  </div>
+
   <script src="assets/config.js"></script>
-  <script src="assets/app.js" defer></script>
+  <script src="assets/app.js"></script>
 </body>
 </html>

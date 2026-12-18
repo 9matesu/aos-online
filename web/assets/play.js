@@ -93,6 +93,20 @@
   const target = normalizeTarget(params.get('server'));
   const playerName = cleanName(params.get('name')) || 'Player';
 
+  // Embedded in an overlay on the index page (click a server on /aos/): "Leave"
+  // asks the parent page to close the overlay instead of navigating the iframe.
+  const EMBED = params.get('embed') === '1' && window.parent !== window;
+  function leaveGame(e) {
+    if (e) e.preventDefault();
+    if (EMBED) window.parent.postMessage({ type: 'aos:leave' }, location.origin);
+    else window.location.assign('./');
+  }
+  const leaveBtn = $('leaveBtn');
+  if (leaveBtn) leaveBtn.addEventListener('click', leaveGame);
+  const backBtn = $('backBtn');
+  if (backBtn) backBtn.addEventListener('click', leaveGame);
+  if (EMBED) document.documentElement.classList.add('is-embed');
+
   const CFG = window.AOS_CONFIG || {};
   const apiBase = String(CFG.apiBase || '').replace(/\/+$/, '');
   const relayParam = params.get('relay');
