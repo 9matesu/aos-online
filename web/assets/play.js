@@ -3,7 +3,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const BUILD = '20261218e';
+  const BUILD = '20261218f';
 
   const canvas = $('canvas');
   const loader = $('loader');
@@ -145,6 +145,15 @@
   // A specific relay in the URL wins; then the configured primary, then the
   // fallbacks (one per region). This lets one region cover servers that
   // silently drop another region's egress IP.
+  const relayOverrides = CFG.relayOverrides || {};
+  let overrideWs = '';
+  for (const [prefix, ws] of Object.entries(relayOverrides)) {
+    if (target && target.startsWith(prefix)) { overrideWs = String(ws || ''); break; }
+  }
+  if (overrideWs) {
+    addRelay(overrideWs, overrideWs.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/ws.*$/, ''));
+  }
+
   if (relayParam) addRelay(relayParam, CFG.apiBase);
   addRelay(CFG.relayUrl, CFG.apiBase);
   const fbWs = Array.isArray(CFG.relayFallbacks) ? CFG.relayFallbacks : [];
@@ -205,6 +214,12 @@
   }
 
   function applyRelayPool() {
+    // A per-target relay override (for hosts that block the cloud regions)
+    // always wins for that address.
+    if (overrideWs) {
+      const oi = relayPool.findIndex((p) => p.ws === overrideWs);
+      if (oi > 0) relayPool.unshift(relayPool.splice(oi, 1)[0]);
+    }
     // Reuse the region that worked last time for this server so players do
     // not repeat failed attempts against regions that block its host.
     try {
