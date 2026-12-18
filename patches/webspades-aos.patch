@@ -58,6 +58,21 @@ index dd713fc..923f5ee 100644
 +	matrix_lookAt(matrix_view, camera_x, eye_y, camera_z,
 +				  camera_x, eye_y - 2.0F, camera_z - 64.0F, 0.0F, 1.0F, 0.0F);
  }
+diff --git a/src/hud.c b/src/hud.c
+index f83a29d..d7957d8 100644
+--- a/src/hud.c
++++ b/src/hud.c
+@@ -726,8 +726,8 @@ static void hud_ingame_render(mu_Context* ctx, float scalex, float scalef) {
+ 					settings.window_height * zoom_factor, (float)(zoom->width - 1) / (float)zoom->width, 0.0F,
+ 					1.0F / (float)zoom->width, 1.0F);
+ 			} else {
+-				texture_draw(&texture_target, (settings.window_width - 16) / 2.0F, (settings.window_height + 16) / 2.0F,
+-							 16, 16);
++				texture_draw(&texture_target, (settings.window_width - 24) / 2.0F, (settings.window_height + 24) / 2.0F,
++							 24, 24);
+ 			}
+ 
+ 			if(window_time() - local_player_last_damage_timer <= 0.5F && is_local) {
 diff --git a/src/library_websocket.js b/src/library_websocket.js
 index 2445fb7..170585c 100644
 --- a/src/library_websocket.js
@@ -164,6 +179,122 @@ index 7dc8e19..48554e9 100644
  		}
  	}
  
+diff --git a/src/model.c b/src/model.c
+index 773902a..9289420 100644
+--- a/src/model.c
++++ b/src/model.c
+@@ -328,8 +328,12 @@ void kv6_render(struct kv6_t* kv6, unsigned char team) {
+ 			struct tesselator tess_team;
+ 			tesselator_create(&tess_team, VERTEX_INT, 1);
+ 
+-			glx_displaylist_create(kv6->display_list + 0, true, true);
+-			glx_displaylist_create(kv6->display_list + 1, true, true);
++			/* List 0 carries the model's own voxel colours unless the model is
++			   colourised. List 1 holds the team-coloured voxels; it must not
++			   upload a colour array or the per-vertex white would override the
++			   glColor team tint on fixed-function/WebGL rendering. */
++			glx_displaylist_create(kv6->display_list + 0, !kv6->colorize, true);
++			glx_displaylist_create(kv6->display_list + 1, false, true);
+ 
+ 			uint8_t marked[kv6->voxel_count];
+ 			memset(marked, 0, sizeof(uint8_t) * kv6->voxel_count);
+@@ -413,6 +417,7 @@ void kv6_render(struct kv6_t* kv6, unsigned char team) {
+ 
+ 			kv6->has_display_list = true;
+ 		} else {
++#ifndef __EMSCRIPTEN__
+ 			glEnable(GL_LIGHTING);
+ 			glEnable(GL_LIGHT0);
+ 			glEnable(GL_COLOR_MATERIAL);
+@@ -420,63 +425,56 @@ void kv6_render(struct kv6_t* kv6, unsigned char team) {
+ 			glColorMaterial(GL_FRONT, GL_AMBIENT_AND_DIFFUSE);
+ #endif
+ 			glEnable(GL_NORMALIZE);
++#endif
+ 
+-			glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_MODULATE);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_MODULATE);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_RGB, GL_CONSTANT);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_ALPHA, GL_CONSTANT);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_RGB, GL_PREVIOUS);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_ALPHA, GL_PREVIOUS);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_RGB, GL_SRC_COLOR);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_ALPHA, GL_SRC_ALPHA);
+-			glBindTexture(GL_TEXTURE_2D, texture_dummy.texture_id);
+-
+-			if(kv6->colorize) {
+-				glEnable(GL_TEXTURE_2D);
+-				glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, (float[]) {kv6->red, kv6->green, kv6->blue, 1.0F});
+-			}
++			/* Fixed-function texture-env combining is unreliable in the
++			   Emscripten/WebGL port: team-coloured voxels came out black and
++			   the first-person guns looked untextured. Draw the two display
++			   lists with plain vertex/material colours instead. Vertex colours
++			   already contain per-face shading from the tesselator, and the
++			   Emscripten legacy GL path cannot combine GL_COLOR_MATERIAL with
++			   vertex arrays, so skip lighting entirely there. */
++			glDisable(GL_TEXTURE_2D);
++			glBindTexture(GL_TEXTURE_2D, 0);
+ 
+ 			matrix_push(matrix_model);
+ 			matrix_scale3(matrix_model, kv6->scale);
+ 			matrix_translate(matrix_model, -kv6->xpiv, -kv6->zpiv, -kv6->ypiv);
+ 			matrix_upload();
+ 
+-			glx_displaylist_draw(kv6->display_list + 0, GLX_DISPLAYLIST_NORMAL);
++			if(kv6->colorize)
++				glColor3f(kv6->red, kv6->green, kv6->blue);
++			else
++				glColor3f(1.0F, 1.0F, 1.0F);
+ 
+-			if(!kv6->colorize)
+-				glEnable(GL_TEXTURE_2D);
++			glx_displaylist_draw(kv6->display_list + 0, GLX_DISPLAYLIST_NORMAL);
+ 
+ 			switch(team) {
+ 				case TEAM_1:
+-					glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR,
+-							   (float[]) {gamestate.team_1.red * 0.75F / 255.0F,
+-										  gamestate.team_1.green * 0.75F / 255.0F,
+-										  gamestate.team_1.blue * 0.75F / 255.0F, 1.0F});
++					glColor3f(gamestate.team_1.red * 0.75F / 255.0F,
++							  gamestate.team_1.green * 0.75F / 255.0F,
++							  gamestate.team_1.blue * 0.75F / 255.0F);
+ 					break;
+ 				case TEAM_2:
+-					glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR,
+-							   (float[]) {gamestate.team_2.red * 0.75F / 255.0F,
+-										  gamestate.team_2.green * 0.75F / 255.0F,
+-										  gamestate.team_2.blue * 0.75F / 255.0F, 1.0F});
++					glColor3f(gamestate.team_2.red * 0.75F / 255.0F,
++							  gamestate.team_2.green * 0.75F / 255.0F,
++							  gamestate.team_2.blue * 0.75F / 255.0F);
+ 					break;
+-				default: glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, (float[]) {0, 0, 0, 1});
++				default: glColor3f(0.0F, 0.0F, 0.0F);
+ 			}
+ 
+ 			glx_displaylist_draw(kv6->display_list + 1, GLX_DISPLAYLIST_NORMAL);
+ 
+ 			matrix_pop(matrix_model);
+ 
+-			glBindTexture(GL_TEXTURE_2D, 0);
+-			glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+-			glDisable(GL_TEXTURE_2D);
++			glColor3f(1.0F, 1.0F, 1.0F);
+ 
++#ifndef __EMSCRIPTEN__
+ 			glDisable(GL_NORMALIZE);
+ 			glDisable(GL_COLOR_MATERIAL);
+ 			glDisable(GL_LIGHT0);
+ 			glDisable(GL_LIGHTING);
++#endif
+ 		}
+ 	} else {
+ 		// render like on voxlap
 diff --git a/src/network.c b/src/network.c
 index 48b22e7..243cbb8 100644
 --- a/src/network.c
