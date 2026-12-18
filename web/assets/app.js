@@ -185,7 +185,6 @@
     img.height = 12;
     img.alt = cc;
     img.title = cc;
-    img.loading = 'lazy';
     img.addEventListener('error', () => {
       img.replaceWith(make('span', 'flag-fallback', cc));
     });
