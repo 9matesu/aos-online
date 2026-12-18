@@ -58,12 +58,13 @@ SERVERLIST_TTL = float(os.environ.get("AOS_SERVERLIST_TTL", "10"))
 VERSION_075 = 3
 VERSION_076 = 4
 
-CONNECT_TIMEOUT = float(os.environ.get("AOS_CONNECT_TIMEOUT", "5"))
-MAX_SESSIONS = int(os.environ.get("AOS_MAX_SESSIONS", "100"))
-MAX_SESSIONS_PER_IP = int(os.environ.get("AOS_MAX_SESSIONS_PER_IP", "8"))
+CONNECT_TIMEOUT = float(os.environ.get("AOS_CONNECT_TIMEOUT", "6"))
+FIRST_PACKET_TIMEOUT = float(os.environ.get("AOS_FIRST_PACKET_TIMEOUT", "3"))
+MAX_SESSIONS = int(os.environ.get("AOS_MAX_SESSIONS", "150"))
+MAX_SESSIONS_PER_IP = int(os.environ.get("AOS_MAX_SESSIONS_PER_IP", "20"))
 ALLOW_PRIVATE_TARGETS = os.environ.get("AOS_ALLOW_PRIVATE", "0") == "1"
 WS_HEARTBEAT = float(os.environ.get("AOS_WS_HEARTBEAT", "25"))
-PRECONNECT_LIMIT = int(os.environ.get("AOS_PRECONNECT_LIMIT", "24"))
+PRECONNECT_LIMIT = int(os.environ.get("AOS_PRECONNECT_LIMIT", "48"))
 
 DISCONNECT_REASONS = {
     1: "Banned",
@@ -188,22 +189,42 @@ async def connect_enet(ip: str, port: int, loop) -> tuple[enet.Host, enet.Peer, 
         pending: list[bytes] = []
         deadline = min(loop.time() + per_version, overall_deadline)
         ok = False
+        connected = False
+        first_packet_deadline = 0.0
+        silent = False
         try:
             while loop.time() < deadline:
                 ev = host.service(0)
                 etype = ev.type
                 if etype == enet.EVENT_TYPE_CONNECT:
-                    ok = True
-                    break
+                    connected = True
+                    first_packet_deadline = min(
+                        loop.time() + FIRST_PACKET_TIMEOUT, overall_deadline
+                    )
                 if etype == enet.EVENT_TYPE_DISCONNECT:
                     last_error = f"server refused connection (protocol {version})"
                     break
                 if etype == enet.EVENT_TYPE_RECEIVE:
                     # Keep anything that raced in before the upgrade.
                     pending.append(bytes(ev.packet.data))
+                    if connected:
+                        ok = True
+                        break
+                if connected and loop.time() >= first_packet_deadline:
+                    # ENet answered but the game server never sent its first
+                    # AoS packet. Treat it as unreachable so the browser can
+                    # fall back to another relay region instead of waiting
+                    # ten seconds on a blank screen.
+                    last_error = "server accepted the connection but sent no game data"
+                    silent = True
+                    break
                 await asyncio.sleep(0.002)
             else:
-                last_error = "server did not answer"
+                if connected:
+                    last_error = "server accepted the connection but sent no game data"
+                    silent = True
+                else:
+                    last_error = "server did not answer"
         except asyncio.CancelledError:
             try:
                 peer.reset()
@@ -216,6 +237,13 @@ async def connect_enet(ip: str, port: int, loop) -> tuple[enet.Host, enet.Peer, 
             log.debug("enet connect attempt failed for %s:%s", ip, port, exc_info=True)
         if ok:
             return host, peer, pending
+        if silent:
+            try:
+                peer.reset()
+            except Exception:  # noqa: BLE001
+                pass
+            del host
+            break
         try:
             peer.reset()
         except Exception:  # noqa: BLE001
@@ -352,7 +380,7 @@ class RelaySession:
                 log.info("server closed   %s  reason=%s", self.target, reason)
                 await self._safe_close(1000, reason)
                 return
-            await asyncio.sleep(0.002)
+            await asyncio.sleep(0.005)
 
     async def _safe_close(self, code: int, message: str) -> None:
         if self.ws.closed:

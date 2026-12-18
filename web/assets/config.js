@@ -11,5 +11,7 @@
  */
 window.AOS_CONFIG = {
   relayUrl: '',
-  apiBase: ''
+  apiBase: '',
+  relayFallbacks: [],
+  apiFallbacks: []
 };

@@ -74,42 +74,142 @@ index f83a29d..d7957d8 100644
  
  			if(window_time() - local_player_last_damage_timer <= 0.5F && is_local) {
 diff --git a/src/library_websocket.js b/src/library_websocket.js
-index 2445fb7..170585c 100644
+index 2445fb7..d761dbc 100644
 --- a/src/library_websocket.js
 +++ b/src/library_websocket.js
-@@ -14,6 +14,16 @@ mergeInto(LibraryManager.library, {
+@@ -10,46 +10,106 @@ mergeInto(LibraryManager.library, {
+         Module._ws_recv_queue = [];
+         Module._ws_connected = 0;
+         Module._ws_connecting = 0;
++        Module._ws_opened = 0;
+     },
  
      ws_connect: function(urlPtr) {
          var url = UTF8ToString(urlPtr);
-+        /* Optional relay: the native URL is ws://<game-server>:<port>/ws.
-+           When Module.WS_RELAY is set we connect to the relay instead and
-+           pass the real game server as the "target" query parameter. */
-+        if (Module['WS_RELAY']) {
++        /* The native URL is ws://<game-server>:<port>/ws. When one or more
++           relays are configured, connect to the first one and retry the next
++           relay if the HTTP upgrade fails (e.g. that region cannot reach the
++           selected game server). */
++        var targets = [];
++        if (Module['WS_RELAYS'] && Module['WS_RELAYS'].length) {
++            targets = Module['WS_RELAYS'].slice();
++        } else if (Module['WS_RELAY']) {
++            targets = [Module['WS_RELAY']];
++        }
++
++        if (targets.length) {
 +            var m = /^wss?:\/\/([^\/]+)/.exec(url);
 +            if (m) {
-+                var base = Module['WS_RELAY'];
-+                url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'target=' + encodeURIComponent(m[1]);
++                var game = encodeURIComponent(m[1]);
++                targets = targets.map(function(base) {
++                    return base + (base.indexOf('?') >= 0 ? '&' : '?') + 'target=' + game;
++                });
 +            }
++        } else {
++            targets = [url];
 +        }
++
          if (Module._ws_socket) {
-             Module._ws_socket.close();
+-            Module._ws_socket.close();
++            try { Module._ws_socket.close(); } catch (e) {}
++            Module._ws_socket = null;
          }
-@@ -40,9 +50,13 @@ mergeInto(LibraryManager.library, {
+         Module._ws_connecting = 1;
+         Module._ws_connected = 0;
+         Module._ws_recv_queue = [];
++        Module._ws_target_index = 0;
++        Module._ws_opened = 0;
+ 
+-        try {
+-            Module._ws_socket = new WebSocket(url);
+-            Module._ws_socket.binaryType = 'arraybuffer';
+-        } catch(e) {
+-            Module._ws_connecting = 0;
+-            return 0;
+-        }
+-
+-        Module._ws_socket.onopen = function() {
+-            Module._ws_connected = 1;
+-            Module._ws_connecting = 0;
+-        };
++        function connectAt(index) {
++            if (index >= targets.length || Module._ws_cancelled) {
++                Module._ws_connecting = 0;
++                Module._ws_connected = 0;
++                return;
++            }
++            Module._ws_target_index = index;
++            var advanced = false;
++            function tryNext() {
++                if (advanced) return;
++                advanced = true;
++                connectAt(index + 1);
++            }
+ 
+-        Module._ws_socket.onmessage = function(evt) {
+-            if (evt.data instanceof ArrayBuffer) {
+-                Module._ws_recv_queue.push(new Uint8Array(evt.data));
++            var socket;
++            try {
++                socket = new WebSocket(targets[index]);
++                socket.binaryType = 'arraybuffer';
++            } catch (e) {
++                tryNext();
++                return;
              }
-         };
+-        };
++            Module._ws_socket = socket;
++
++            socket.onopen = function() {
++                if (Module._ws_socket !== socket) return;
++                Module._ws_connected = 1;
++                Module._ws_connecting = 0;
++                Module._ws_opened = 1;
++            };
  
 -        Module._ws_socket.onclose = function() {
-+        Module._ws_socket.onclose = function(evt) {
-             Module._ws_connected = 0;
-             Module._ws_connecting = 0;
-+            Module._ws_close_code = evt ? evt.code : 0;
-+            Module._ws_close_reason = evt ? evt.reason : '';
-+            if (Module.AOS && Module.AOS.onWsClose)
-+                Module.AOS.onWsClose(Module._ws_close_code, Module._ws_close_reason);
-         };
+-            Module._ws_connected = 0;
+-            Module._ws_connecting = 0;
+-        };
++            socket.onmessage = function(evt) {
++                if (Module._ws_socket !== socket) return;
++                if (evt.data instanceof ArrayBuffer) {
++                    Module._ws_recv_queue.push(new Uint8Array(evt.data));
++                }
++            };
  
-         Module._ws_socket.onerror = function() {
-@@ -70,9 +84,13 @@ mergeInto(LibraryManager.library, {
+-        Module._ws_socket.onerror = function() {
+-            Module._ws_connected = 0;
+-            Module._ws_connecting = 0;
+-        };
++            socket.onclose = function(evt) {
++                if (Module._ws_socket !== socket) return;
++                Module._ws_connected = 0;
++                if (!Module._ws_opened && index + 1 < targets.length) {
++                    Module._ws_connecting = 1;
++                    tryNext();
++                    return;
++                }
++                Module._ws_connecting = 0;
++                Module._ws_close_code = evt ? evt.code : 0;
++                Module._ws_close_reason = evt ? evt.reason : '';
++                if (Module.AOS && Module.AOS.onWsClose)
++                    Module.AOS.onWsClose(Module._ws_close_code, Module._ws_close_reason);
++            };
+ 
++            socket.onerror = function() {
++                if (Module._ws_socket !== socket) return;
++                if (!Module._ws_opened)
++                    tryNext();
++            };
++        }
++
++        Module._ws_cancelled = 0;
++        connectAt(0);
+         return 1;
+     },
+ 
+@@ -70,9 +130,13 @@ mergeInto(LibraryManager.library, {
      ws_recv: function(bufPtr, maxLen) {
          if (Module._ws_recv_queue.length === 0) return 0;
          var pkt = Module._ws_recv_queue.shift();
@@ -126,6 +226,15 @@ index 2445fb7..170585c 100644
      },
  
      ws_recv_count: function() {
+@@ -80,6 +144,8 @@ mergeInto(LibraryManager.library, {
+     },
+ 
+     ws_disconnect: function() {
++        Module._ws_cancelled = 1;
++        Module._ws_opened = 0;
+         if (Module._ws_socket) {
+             Module._ws_socket.close();
+             Module._ws_socket = null;
 diff --git a/src/main.c b/src/main.c
 index 7dc8e19..48554e9 100644
 --- a/src/main.c
@@ -180,38 +289,191 @@ index 7dc8e19..48554e9 100644
  	}
  
 diff --git a/src/model.c b/src/model.c
-index 773902a..9289420 100644
+index 773902a..332fee1 100644
 --- a/src/model.c
 +++ b/src/model.c
-@@ -328,8 +328,12 @@ void kv6_render(struct kv6_t* kv6, unsigned char team) {
- 			struct tesselator tess_team;
- 			tesselator_create(&tess_team, VERTEX_INT, 1);
+@@ -141,6 +141,8 @@ void kv6_rebuild_complete() {
+ void kv6_load(struct kv6_t* kv6, void* bytes, float scale) {
+ 	kv6->colorize = false;
+ 	kv6->has_display_list = false;
++	kv6->has_color_lists = false;
++	kv6->color_list_count = 0;
+ 	kv6->scale = scale;
  
+ 	size_t index = 0;
+@@ -209,6 +211,12 @@ void kv6_rebuild(struct kv6_t* kv6) {
+ 		glx_displaylist_destroy(kv6->display_list + 1);
+ 		kv6->has_display_list = false;
+ 	}
++	if(kv6->has_color_lists) {
++		for(int i = 0; i < kv6->color_list_count; i++)
++			glx_displaylist_destroy(&kv6->color_list[i]);
++		kv6->has_color_lists = false;
++		kv6->color_list_count = 0;
++	}
+ }
+ 
+ void kv6_calclight(int x, int y, int z) {
+@@ -315,6 +323,36 @@ static void greedy_mesh(struct kv6_t* kv6, struct kv6_voxel* voxel, uint8_t* mar
+ 	}
+ }
+ 
++struct kv6_build_group {
++	struct tesselator tess;
++	uint32_t rgb;
++	bool team;
++};
++
++static struct tesselator* kv6_group(struct kv6_build_group* groups, int* count, int r, int g, int b, bool team) {
++	uint32_t c = rgb(r, g, b);
++	for(int i = 0; i < *count; i++) {
++		if(groups[i].rgb == c && groups[i].team == team)
++			return &groups[i].tess;
++	}
++	int i = (*count)++;
++	if(i >= KV6_MAX_COLOR_GROUPS)
++		i = KV6_MAX_COLOR_GROUPS - 1;
++	groups[i].rgb = c;
++	groups[i].team = team;
++	tesselator_create(&groups[i].tess, VERTEX_INT, 1);
++	return &groups[i].tess;
++}
++
++static void kv6_add_face(struct kv6_build_group* groups, int* count, int r, int g, int b, bool team,
++						 int8_t nx, int8_t ny, int8_t nz, enum tesselator_cube_face face, int16_t x, int16_t z,
++						 int16_t y, int16_t sx, int16_t sy, int16_t sz) {
++	struct tesselator* t = kv6_group(groups, count, r, g, b, team);
++	tesselator_set_normal(t, nx, ny, nz);
++	tesselator_set_color(t, rgba(255, 255, 255, 255));
++	tesselator_addi_cube_face_adv(t, face, x, z, y, sx, sy, sz);
++}
++
+ static int kv6_program = -1;
+ void kv6_render(struct kv6_t* kv6, unsigned char team) {
+ 	if(!kv6)
+@@ -322,14 +360,9 @@ void kv6_render(struct kv6_t* kv6, unsigned char team) {
+ 	if(team == TEAM_SPECTATOR)
+ 		team = 2;
+ 	if(!settings.voxlap_models) {
+-		if(!kv6->has_display_list) {
+-			struct tesselator tess_color;
+-			tesselator_create(&tess_color, VERTEX_INT, 1);
+-			struct tesselator tess_team;
+-			tesselator_create(&tess_team, VERTEX_INT, 1);
+-
 -			glx_displaylist_create(kv6->display_list + 0, true, true);
 -			glx_displaylist_create(kv6->display_list + 1, true, true);
-+			/* List 0 carries the model's own voxel colours unless the model is
-+			   colourised. List 1 holds the team-coloured voxels; it must not
-+			   upload a colour array or the per-vertex white would override the
-+			   glColor team tint on fixed-function/WebGL rendering. */
-+			glx_displaylist_create(kv6->display_list + 0, !kv6->colorize, true);
-+			glx_displaylist_create(kv6->display_list + 1, false, true);
++		if(!kv6->has_color_lists) {
++			struct kv6_build_group groups[KV6_MAX_COLOR_GROUPS];
++			int group_count = 0;
  
  			uint8_t marked[kv6->voxel_count];
  			memset(marked, 0, sizeof(uint8_t) * kv6->voxel_count);
-@@ -413,6 +417,7 @@ void kv6_render(struct kv6_t* kv6, unsigned char team) {
+@@ -341,143 +374,116 @@ void kv6_render(struct kv6_t* kv6, unsigned char team) {
+ 				int r = blue(voxel->color);
+ 				int a = alpha(voxel->color);
  
- 			kv6->has_display_list = true;
- 		} else {
-+#ifndef __EMSCRIPTEN__
- 			glEnable(GL_LIGHTING);
- 			glEnable(GL_LIGHT0);
- 			glEnable(GL_COLOR_MATERIAL);
-@@ -420,63 +425,56 @@ void kv6_render(struct kv6_t* kv6, unsigned char team) {
- 			glColorMaterial(GL_FRONT, GL_AMBIENT_AND_DIFFUSE);
- #endif
- 			glEnable(GL_NORMALIZE);
-+#endif
+-				struct tesselator* tess = &tess_color;
+-
+-				if((r | g | b) == 0) {
+-					tess = &tess_team;
++				bool team = ((r | g | b) == 0);
++				if(team || kv6->colorize)
+ 					r = g = b = 255;
+-				} else if(kv6->colorize) {
+-					r = g = b = 255;
+-				}
  
+-				tesselator_set_normal(tess, kv6_normals[a][0] * 128, -kv6_normals[a][2] * 128, kv6_normals[a][1] * 128);
++				int8_t nx = kv6_normals[a][0] * 128;
++				int8_t ny = -kv6_normals[a][2] * 128;
++				int8_t nz = kv6_normals[a][1] * 128;
+ 
+ 				if(voxel->visfaces & KV6_VIS_POS_Y) {
+ 					size_t max_x, max_z;
+ 					greedy_mesh(kv6, voxel, marked, &max_x, &max_z, KV6_VIS_POS_Y);
+-
+-					tesselator_set_color(tess, rgba(r, g, b, 0));
+-					tesselator_addi_cube_face_adv(tess, CUBE_FACE_Y_P, voxel->x, voxel->z, voxel->y, max_x, 1, max_z);
++					kv6_add_face(groups, &group_count, r, g, b, team, nx, ny, nz, CUBE_FACE_Y_P,
++								 voxel->x, voxel->z, voxel->y, max_x, 1, max_z);
+ 				}
+ 
+ 				if(voxel->visfaces & KV6_VIS_NEG_Y) {
+ 					size_t max_x, max_z;
+ 					greedy_mesh(kv6, voxel, marked, &max_x, &max_z, KV6_VIS_NEG_Y);
+-
+-					tesselator_set_color(tess, rgba(r * 0.6F, g * 0.6F, b * 0.6F, 0));
+-					tesselator_addi_cube_face_adv(tess, CUBE_FACE_Y_N, voxel->x, voxel->z, voxel->y, max_x, 1, max_z);
++					kv6_add_face(groups, &group_count, (int)(r * 0.6F), (int)(g * 0.6F), (int)(b * 0.6F),
++								 team, nx, ny, nz, CUBE_FACE_Y_N, voxel->x, voxel->z, voxel->y, max_x, 1, max_z);
+ 				}
+ 
+ 				if(voxel->visfaces & KV6_VIS_NEG_Z) {
+ 					size_t max_x, max_y;
+ 					greedy_mesh(kv6, voxel, marked, &max_x, &max_y, KV6_VIS_NEG_Z);
+-
+-					tesselator_set_color(tess, rgba(r * 0.95F, g * 0.95F, b * 0.95F, 0));
+-					tesselator_addi_cube_face_adv(tess, CUBE_FACE_Z_N, voxel->x, voxel->z - (max_y - 1), voxel->y,
+-												  max_x, max_y, 1);
++					kv6_add_face(groups, &group_count, (int)(r * 0.95F), (int)(g * 0.95F), (int)(b * 0.95F),
++								 team, nx, ny, nz, CUBE_FACE_Z_N, voxel->x, voxel->z - (max_y - 1), voxel->y,
++								 max_x, max_y, 1);
+ 				}
+ 
+ 				if(voxel->visfaces & KV6_VIS_POS_Z) {
+ 					size_t max_x, max_y;
+ 					greedy_mesh(kv6, voxel, marked, &max_x, &max_y, KV6_VIS_POS_Z);
+-
+-					tesselator_set_color(tess, rgba(r * 0.9F, g * 0.9F, b * 0.9F, 0));
+-					tesselator_addi_cube_face_adv(tess, CUBE_FACE_Z_P, voxel->x, voxel->z - (max_y - 1), voxel->y,
+-												  max_x, max_y, 1);
++					kv6_add_face(groups, &group_count, (int)(r * 0.9F), (int)(g * 0.9F), (int)(b * 0.9F),
++								 team, nx, ny, nz, CUBE_FACE_Z_P, voxel->x, voxel->z - (max_y - 1), voxel->y,
++								 max_x, max_y, 1);
+ 				}
+ 
+ 				if(voxel->visfaces & KV6_VIS_NEG_X) {
+ 					size_t max_y, max_z;
+ 					greedy_mesh(kv6, voxel, marked, &max_y, &max_z, KV6_VIS_NEG_X);
+-
+-					tesselator_set_color(tess, rgba(r * 0.85F, g * 0.85F, b * 0.85F, 0));
+-					tesselator_addi_cube_face_adv(tess, CUBE_FACE_X_N, voxel->x, voxel->z - (max_y - 1), voxel->y, 1,
+-												  max_y, max_z);
++					kv6_add_face(groups, &group_count, (int)(r * 0.85F), (int)(g * 0.85F), (int)(b * 0.85F),
++								 team, nx, ny, nz, CUBE_FACE_X_N, voxel->x, voxel->z - (max_y - 1), voxel->y, 1,
++								 max_y, max_z);
+ 				}
+ 
+ 				if(voxel->visfaces & KV6_VIS_POS_X) {
+ 					size_t max_y, max_z;
+ 					greedy_mesh(kv6, voxel, marked, &max_y, &max_z, KV6_VIS_POS_X);
+-
+-					tesselator_set_color(tess, rgba(r * 0.8F, g * 0.8F, b * 0.8F, 0));
+-					tesselator_addi_cube_face_adv(tess, CUBE_FACE_X_P, voxel->x, voxel->z - (max_y - 1), voxel->y, 1,
+-												  max_y, max_z);
++					kv6_add_face(groups, &group_count, (int)(r * 0.8F), (int)(g * 0.8F), (int)(b * 0.8F),
++								 team, nx, ny, nz, CUBE_FACE_X_P, voxel->x, voxel->z - (max_y - 1), voxel->y, 1,
++								 max_y, max_z);
+ 				}
+ 			}
+ 
+-			tesselator_glx(&tess_color, kv6->display_list + 0);
+-			tesselator_glx(&tess_team, kv6->display_list + 1);
+-
+-			tesselator_free(&tess_color);
+-			tesselator_free(&tess_team);
+-
+-			kv6->has_display_list = true;
+-		} else {
+-			glEnable(GL_LIGHTING);
+-			glEnable(GL_LIGHT0);
+-			glEnable(GL_COLOR_MATERIAL);
+-#ifndef OPENGL_ES
+-			glColorMaterial(GL_FRONT, GL_AMBIENT_AND_DIFFUSE);
+-#endif
+-			glEnable(GL_NORMALIZE);
+-
 -			glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
 -			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_MODULATE);
 -			glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_MODULATE);
@@ -228,73 +490,126 @@ index 773902a..9289420 100644
 -			if(kv6->colorize) {
 -				glEnable(GL_TEXTURE_2D);
 -				glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, (float[]) {kv6->red, kv6->green, kv6->blue, 1.0F});
--			}
-+			/* Fixed-function texture-env combining is unreliable in the
-+			   Emscripten/WebGL port: team-coloured voxels came out black and
-+			   the first-person guns looked untextured. Draw the two display
-+			   lists with plain vertex/material colours instead. Vertex colours
-+			   already contain per-face shading from the tesselator, and the
-+			   Emscripten legacy GL path cannot combine GL_COLOR_MATERIAL with
-+			   vertex arrays, so skip lighting entirely there. */
-+			glDisable(GL_TEXTURE_2D);
-+			glBindTexture(GL_TEXTURE_2D, 0);
++			kv6->color_list_count = group_count;
++			for(int i = 0; i < group_count; i++) {
++				glx_displaylist_create(&kv6->color_list[i], false, true);
++				tesselator_glx(&groups[i].tess, &kv6->color_list[i]);
++				kv6->color_list_color[i] = groups[i].rgb;
++				kv6->color_list_team[i] = groups[i].team;
++				tesselator_free(&groups[i].tess);
+ 			}
++			kv6->has_color_lists = true;
++		}
  
- 			matrix_push(matrix_model);
- 			matrix_scale3(matrix_model, kv6->scale);
- 			matrix_translate(matrix_model, -kv6->xpiv, -kv6->zpiv, -kv6->ypiv);
- 			matrix_upload();
- 
+-			matrix_push(matrix_model);
+-			matrix_scale3(matrix_model, kv6->scale);
+-			matrix_translate(matrix_model, -kv6->xpiv, -kv6->zpiv, -kv6->ypiv);
+-			matrix_upload();
+-
 -			glx_displaylist_draw(kv6->display_list + 0, GLX_DISPLAYLIST_NORMAL);
-+			if(kv6->colorize)
-+				glColor3f(kv6->red, kv6->green, kv6->blue);
-+			else
-+				glColor3f(1.0F, 1.0F, 1.0F);
- 
+-
 -			if(!kv6->colorize)
 -				glEnable(GL_TEXTURE_2D);
-+			glx_displaylist_draw(kv6->display_list + 0, GLX_DISPLAYLIST_NORMAL);
- 
- 			switch(team) {
- 				case TEAM_1:
+-
+-			switch(team) {
+-				case TEAM_1:
 -					glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR,
 -							   (float[]) {gamestate.team_1.red * 0.75F / 255.0F,
 -										  gamestate.team_1.green * 0.75F / 255.0F,
 -										  gamestate.team_1.blue * 0.75F / 255.0F, 1.0F});
-+					glColor3f(gamestate.team_1.red * 0.75F / 255.0F,
-+							  gamestate.team_1.green * 0.75F / 255.0F,
-+							  gamestate.team_1.blue * 0.75F / 255.0F);
- 					break;
- 				case TEAM_2:
+-					break;
+-				case TEAM_2:
 -					glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR,
 -							   (float[]) {gamestate.team_2.red * 0.75F / 255.0F,
 -										  gamestate.team_2.green * 0.75F / 255.0F,
 -										  gamestate.team_2.blue * 0.75F / 255.0F, 1.0F});
-+					glColor3f(gamestate.team_2.red * 0.75F / 255.0F,
-+							  gamestate.team_2.green * 0.75F / 255.0F,
-+							  gamestate.team_2.blue * 0.75F / 255.0F);
- 					break;
+-					break;
 -				default: glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, (float[]) {0, 0, 0, 1});
-+				default: glColor3f(0.0F, 0.0F, 0.0F);
++		/* glColor is reliable on both software and hardware WebGL, while
++		   client-side colour arrays are not. */
++		glActiveTexture(GL_TEXTURE0);
++		glDisable(GL_TEXTURE_2D);
++		glDisable(GL_LIGHTING);
++		glDisable(GL_COLOR_MATERIAL);
++		glBindTexture(GL_TEXTURE_2D, 0);
++
++		matrix_push(matrix_model);
++		matrix_scale3(matrix_model, kv6->scale);
++		matrix_translate(matrix_model, -kv6->xpiv, -kv6->zpiv, -kv6->ypiv);
++		matrix_upload();
++
++		for(int i = 0; i < kv6->color_list_count; i++) {
++			uint32_t c = kv6->color_list_color[i];
++			float f = (c & 0xFF) / 255.0F;
++
++			if(kv6->color_list_team[i]) {
++				float tr, tg, tb;
++				switch(team) {
++					case TEAM_1:
++						tr = gamestate.team_1.red / 255.0F;
++						tg = gamestate.team_1.green / 255.0F;
++						tb = gamestate.team_1.blue / 255.0F;
++						break;
++					case TEAM_2:
++						tr = gamestate.team_2.red / 255.0F;
++						tg = gamestate.team_2.green / 255.0F;
++						tb = gamestate.team_2.blue / 255.0F;
++						break;
++					default: tr = tg = tb = 0.0F;
++				}
++				glColor3f(tr * 0.75F * f, tg * 0.75F * f, tb * 0.75F * f);
++			} else if(kv6->colorize) {
++				glColor3f(kv6->red * f, kv6->green * f, kv6->blue * f);
++			} else {
++				glColor3ub(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF);
  			}
  
- 			glx_displaylist_draw(kv6->display_list + 1, GLX_DISPLAYLIST_NORMAL);
- 
- 			matrix_pop(matrix_model);
- 
+-			glx_displaylist_draw(kv6->display_list + 1, GLX_DISPLAYLIST_NORMAL);
+-
+-			matrix_pop(matrix_model);
+-
 -			glBindTexture(GL_TEXTURE_2D, 0);
 -			glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 -			glDisable(GL_TEXTURE_2D);
-+			glColor3f(1.0F, 1.0F, 1.0F);
- 
-+#ifndef __EMSCRIPTEN__
- 			glDisable(GL_NORMALIZE);
- 			glDisable(GL_COLOR_MATERIAL);
- 			glDisable(GL_LIGHT0);
- 			glDisable(GL_LIGHTING);
-+#endif
+-
+-			glDisable(GL_NORMALIZE);
+-			glDisable(GL_COLOR_MATERIAL);
+-			glDisable(GL_LIGHT0);
+-			glDisable(GL_LIGHTING);
++			glx_displaylist_draw(&kv6->color_list[i], GLX_DISPLAYLIST_NORMAL);
  		}
++
++		matrix_pop(matrix_model);
++		glColor3f(1.0F, 1.0F, 1.0F);
  	} else {
  		// render like on voxlap
+ 		if(!kv6->has_display_list) {
+diff --git a/src/model.h b/src/model.h
+index 38a5745..1eb9d9b 100644
+--- a/src/model.h
++++ b/src/model.h
+@@ -40,11 +40,20 @@ struct kv6_voxel {
+ 	uint32_t color;
+ };
+ 
++#define KV6_MAX_COLOR_GROUPS 40
++
+ struct kv6_t {
+ 	uint16_t xsiz, ysiz, zsiz;
+ 	float xpiv, ypiv, zpiv;
+-	bool has_display_list, colorize;
++	bool has_display_list, has_color_lists, colorize;
+ 	struct glx_displaylist display_list[2];
++	/* Non-voxlap models are split into one display list per final shaded
++	   colour so they can be drawn with glColor. WebGL/hardware drivers do
++	   not reliably honour client-side per-vertex colour arrays here. */
++	struct glx_displaylist color_list[KV6_MAX_COLOR_GROUPS];
++	uint32_t color_list_color[KV6_MAX_COLOR_GROUPS];
++	bool color_list_team[KV6_MAX_COLOR_GROUPS];
++	int color_list_count;
+ 	struct kv6_voxel* voxels;
+ 	int voxel_count;
+ 	float scale;
 diff --git a/src/network.c b/src/network.c
 index 48b22e7..243cbb8 100644
 --- a/src/network.c

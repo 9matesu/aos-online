@@ -3,6 +3,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+  const BUILD = '20261218b';
 
   const canvas = $('canvas');
   const loader = $('loader');
@@ -117,31 +118,79 @@
   if (EMBED) document.documentElement.classList.add('is-embed');
 
   const CFG = window.AOS_CONFIG || {};
-  const apiBase = String(CFG.apiBase || '').replace(/\/+$/, '');
   const relayParam = params.get('relay');
-  let relay = relayParam;
-  if (!relay || !/^wss?:\/\//i.test(relay)) relay = CFG.relayUrl || '';
-  if (!relay || !/^wss?:\/\//i.test(relay)) {
-    relay = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+  const relayPool = [];
+
+  function addRelay(ws, api) {
+    ws = String(ws || '').trim();
+    if (!/^wss?:\/\//i.test(ws)) return;
+    api = String(api || '').trim().replace(/\/+$/, '');
+    if (relayPool.some((p) => p.ws === ws)) return;
+    relayPool.push({ ws, api });
   }
 
-  // Free cloud relays (Render free tier) sleep when idle; wake before playing.
+  // A specific relay in the URL wins; then the configured primary, then the
+  // fallbacks (one per region). This lets one region cover servers that
+  // silently drop another region's egress IP.
+  if (relayParam) addRelay(relayParam, CFG.apiBase);
+  addRelay(CFG.relayUrl, CFG.apiBase);
+  const fbWs = Array.isArray(CFG.relayFallbacks) ? CFG.relayFallbacks : [];
+  const fbApi = Array.isArray(CFG.apiFallbacks) ? CFG.apiFallbacks : [];
+  for (let i = 0; i < fbWs.length; i++) addRelay(fbWs[i], fbApi[i] || CFG.apiBase);
+  if (!relayPool.length) {
+    addRelay(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`, location.origin);
+  }
+
+  const hasHostedRelay = relayPool.some((p) => p.api);
+
+  async function relayHealth(api, timeout = 20000) {
+    if (!api) return { ok: true, sessions: 0 };
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeout);
+      const res = await fetch(`${api}/healthz`, { cache: 'no-store', signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) return { ok: false, sessions: 0 };
+      const data = await res.json().catch(() => ({}));
+      return { ok: true, sessions: Number(data.sessions) || 0 };
+    } catch {
+      return { ok: false, sessions: 0 };
+    }
+  }
+
+  // Free cloud relays sleep when idle and can take 30-60 s to wake. Wake every
+  // region up front, then prefer the least-loaded healthy one.
   async function wakeRelay() {
-    const deadline = Date.now() + 75000;
-    let attempt = 0;
+    if (!hasHostedRelay) return true;
+    const deadline = Date.now() + 120000;
+    let round = 0;
+    let anyAwake = false;
     while (Date.now() < deadline) {
-      attempt++;
-      try {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 25000);
-        const res = await fetch(`${apiBase}/healthz`, { cache: 'no-store', signal: ctrl.signal });
-        clearTimeout(timer);
-        if (res.ok) return true;
-      } catch { /* relay still waking */ }
-      loaderStatus.textContent = `Waking the relay… (${attempt})`;
+      round++;
+      const results = await Promise.all(relayPool.map((p) => relayHealth(p.api)));
+      anyAwake = results.some((r) => r.ok);
+      if (anyAwake) {
+        const order = relayPool.map((p, i) => ({ p, r: results[i] }));
+        order.sort((a, b) => {
+          if (a.r.ok !== b.r.ok) return a.r.ok ? -1 : 1;
+          return (a.r.sessions || 0) - (b.r.sessions || 0);
+        });
+        relayPool.splice(0, relayPool.length, ...order.map((o) => o.p));
+        if (results.every((r) => r.ok)) return true;
+        // One region is up; give a sleeping fallback a little longer, but do
+        // not make players wait forever for a region that may be down.
+        if (Date.now() > deadline - 55000) return true;
+      }
+      loaderStatus.textContent = `Waking the relay… (${round})`;
       await new Promise((resolve) => setTimeout(resolve, 2500));
     }
-    return false;
+    return anyAwake;
+  }
+
+  function applyRelayPool() {
+    if (!window.Module) return;
+    window.Module.WS_RELAY = relayPool[0].ws;
+    window.Module.WS_RELAYS = relayPool.map((p) => p.ws);
   }
 
   retryBtn.addEventListener('click', () => location.reload());
@@ -267,7 +316,8 @@
 
   window.Module = {
     arguments: ['-' + target, playerName, String(viewportWidth()), String(viewportHeight())],
-    WS_RELAY: relay,
+    WS_RELAY: relayPool[0].ws,
+    WS_RELAYS: relayPool.map((p) => p.ws),
     canvas,
     print(text) {
       if (text) console.log('[betterspades]', text);
@@ -286,7 +336,7 @@
       showError('The game could not start', typeof what === 'string' ? what : 'The WebAssembly runtime aborted. Reload to try again.', 'CRASHED');
     },
     locateFile(path) {
-      return `client/${path}`;
+      return `client/${path}?v=${BUILD}`;
     },
   };
 
@@ -308,19 +358,20 @@
 
   loaderTitle.textContent = 'Starting the game';
   setProgress(0, { indeterminate: true });
-  if (apiBase) {
+  if (hasHostedRelay) {
     setBadge('STARTING');
     loaderStatus.textContent = 'Waking the relay…';
   }
 
   // A tiny delay lets the loader paint before the heavy script starts downloading.
   requestAnimationFrame(async () => {
-    if (apiBase && !(await wakeRelay())) {
+    if (hasHostedRelay && !(await wakeRelay())) {
       showError('Could not reach the relay', 'The relay did not respond. Press Try again.', 'NO RELAY');
       return;
     }
+    applyRelayPool();
     const script = document.createElement('script');
-    script.src = 'client/client.js';
+    script.src = `client/client.js?v=${BUILD}`;
     script.onerror = () => showError('Could not load the game', 'The client files could not be fetched. Reload to try again.', 'LOAD ERROR');
     document.body.appendChild(script);
   });

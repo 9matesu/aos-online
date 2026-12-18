@@ -24,9 +24,11 @@ services:
       - key: AOS_TRUST_PROXY
         value: "1"
       - key: AOS_MAX_SESSIONS
-        value: "120"
+        value: "250"
       - key: AOS_MAX_SESSIONS_PER_IP
-        value: "12"
+        value: "30"
+      - key: AOS_PRECONNECT_LIMIT
+        value: "64"
       - key: AOS_SERVERLIST_TTL
         value: "15"
       # Render routes public traffic to $PORT (10000 by default); server.py
@@ -50,9 +52,11 @@ services:
       - key: AOS_TRUST_PROXY
         value: "1"
       - key: AOS_MAX_SESSIONS
-        value: "120"
+        value: "250"
       - key: AOS_MAX_SESSIONS_PER_IP
-        value: "12"
+        value: "30"
+      - key: AOS_PRECONNECT_LIMIT
+        value: "64"
       - key: AOS_SERVERLIST_TTL
         value: "15"
       - key: AOS_PORT
