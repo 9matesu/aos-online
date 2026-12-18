@@ -58,11 +58,12 @@ SERVERLIST_TTL = float(os.environ.get("AOS_SERVERLIST_TTL", "10"))
 VERSION_075 = 3
 VERSION_076 = 4
 
-CONNECT_TIMEOUT = float(os.environ.get("AOS_CONNECT_TIMEOUT", "6"))
+CONNECT_TIMEOUT = float(os.environ.get("AOS_CONNECT_TIMEOUT", "5"))
 MAX_SESSIONS = int(os.environ.get("AOS_MAX_SESSIONS", "100"))
 MAX_SESSIONS_PER_IP = int(os.environ.get("AOS_MAX_SESSIONS_PER_IP", "8"))
 ALLOW_PRIVATE_TARGETS = os.environ.get("AOS_ALLOW_PRIVATE", "0") == "1"
 WS_HEARTBEAT = float(os.environ.get("AOS_WS_HEARTBEAT", "25"))
+PRECONNECT_LIMIT = int(os.environ.get("AOS_PRECONNECT_LIMIT", "24"))
 
 DISCONNECT_REASONS = {
     1: "Banned",
@@ -83,6 +84,7 @@ sessions_by_ip: dict[str, int] = {}
 serverlist_cache: dict = {"data": None, "at": 0.0}
 serverlist_lock = asyncio.Lock()
 http_client: ClientSession | None = None
+preconnecting = 0
 
 
 # --------------------------------------------------------------------------
@@ -153,18 +155,93 @@ async def resolve_target(host: str, port: int) -> tuple[str, int]:
     return ip, port
 
 
+async def connect_enet(ip: str, port: int, loop) -> tuple[enet.Host, enet.Peer, list[bytes]]:
+    """Perform the ENet handshake before the browser WebSocket is accepted.
+
+    A WebSocket that opened while the target was still being contacted made
+    the WASM client think it was already in-game; players then sat on the
+    team-select screen with no map until the relay timed out and closed the
+    socket.  Connecting first lets the HTTP upgrade fail cleanly instead
+    (empty server, blocked port, dead host, ...), exactly like the native
+    client.
+
+    Both protocol versions are tried, mirroring the native BetterSpades
+    client (0.75 then 0.76).
+    """
+    last_error = "server unreachable"
+    overall_deadline = loop.time() + CONNECT_TIMEOUT
+    per_version = CONNECT_TIMEOUT / 2.0
+    for version in (VERSION_075, VERSION_076):
+        host = enet.Host(None, 1, 2, 0, 0)
+        addr = enet.Address(ip.encode("ascii"), port)
+        peer = host.connect(addr, 1, version)
+        if peer is None:
+            del host
+            continue
+        pending: list[bytes] = []
+        deadline = min(loop.time() + per_version, overall_deadline)
+        ok = False
+        try:
+            while loop.time() < deadline:
+                ev = host.service(0)
+                etype = ev.type
+                if etype == enet.EVENT_TYPE_CONNECT:
+                    ok = True
+                    break
+                if etype == enet.EVENT_TYPE_DISCONNECT:
+                    last_error = f"server refused connection (protocol {version})"
+                    break
+                if etype == enet.EVENT_TYPE_RECEIVE:
+                    # Keep anything that raced in before the upgrade.
+                    pending.append(bytes(ev.packet.data))
+                await asyncio.sleep(0.002)
+            else:
+                last_error = "server did not answer"
+        except asyncio.CancelledError:
+            try:
+                peer.reset()
+            except Exception:  # noqa: BLE001
+                pass
+            del host
+            raise
+        except Exception:  # noqa: BLE001
+            last_error = "connect error"
+            log.debug("enet connect attempt failed for %s:%s", ip, port, exc_info=True)
+        if ok:
+            return host, peer, pending
+        try:
+            peer.reset()
+        except Exception:  # noqa: BLE001
+            pass
+        del host
+    raise TargetError(last_error)
+
+
 # --------------------------------------------------------------------------
 # Relay session
 # --------------------------------------------------------------------------
 
 
 class RelaySession:
-    def __init__(self, ws: web.WebSocketResponse, client_ip: str, target: str):
+    def __init__(
+        self,
+        ws: web.WebSocketResponse,
+        client_ip: str,
+        target: str,
+        *,
+        host: enet.Host | None = None,
+        peer: enet.Peer | None = None,
+        pending: list[bytes] | None = None,
+        target_addr: tuple[str, int] | None = None,
+    ):
         self.ws = ws
         self.client_ip = client_ip
         self.target = target
-        self.host: enet.Host | None = None
-        self.peer: enet.Peer | None = None
+        self.host = host
+        self.peer = peer
+        self.pending = pending or []
+        self.preconnected = host is not None and peer is not None
+        self.target_addr = target_addr
         self.connected = False
         self.closed = False
         self.bytes_up = 0
@@ -177,20 +254,20 @@ class RelaySession:
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
         try:
-            host_s, port = parse_target(self.target)
-            ip, port = await resolve_target(host_s, port)
+            if self.preconnected:
+                ip, port = self.target_addr or (self.target, 0)
+                self.connected = True
+            else:
+                host_s, port = parse_target(self.target)
+                ip, port = await resolve_target(host_s, port)
+                try:
+                    self.host, self.peer, self.pending = await connect_enet(ip, port, loop)
+                except TargetError:
+                    log.info("connect failed  %s:%s  from %s", ip, port, self.client_ip)
+                    await self._safe_close(1011, "server unreachable")
+                    return
+                self.connected = True
 
-            self.host = enet.Host(None, 1, 2, 0, 0)
-            addr = enet.Address(ip.encode("ascii"), port)
-            # Mirror the native BetterSpades client: 1 channel, 0.75 version.
-            self.peer = self.host.connect(addr, 1, VERSION_075)
-
-            if not await self._wait_connect(loop):
-                log.info("connect failed  %s:%s  from %s", ip, port, self.client_ip)
-                await self.ws.close(code=1011, message=b"server unreachable")
-                return
-
-            self.connected = True
             log.info("session open    %s:%s  from %s", ip, port, self.client_ip)
 
             sender = asyncio.create_task(self._ws_to_enet())
@@ -214,17 +291,6 @@ class RelaySession:
             await self._safe_close(1011, "relay error")
         finally:
             await self._cleanup(loop)
-
-    async def _wait_connect(self, loop) -> bool:
-        deadline = loop.time() + CONNECT_TIMEOUT
-        while loop.time() < deadline:
-            ev = self.host.service(0)
-            if ev.type == enet.EVENT_TYPE_CONNECT:
-                return True
-            if ev.type == enet.EVENT_TYPE_DISCONNECT:
-                return False
-            await asyncio.sleep(0.002)
-        return False
 
     async def _ws_to_enet(self) -> None:
         try:
@@ -251,6 +317,17 @@ class RelaySession:
             log.debug("ws_to_enet ended", exc_info=True)
 
     async def _enet_to_ws(self) -> None:
+        # Forward packets that were already read during the pre-WebSocket
+        # ENet handshake before servicing new ones.
+        for data in self.pending:
+            self.bytes_down += len(data)
+            self.packets_down += 1
+            try:
+                await self.ws.send_bytes(data)
+            except (ConnectionResetError, RuntimeError):
+                return
+        self.pending = []
+
         while not self.closed and not self.ws.closed:
             ev = self.host.service(0)
             etype = ev.type
@@ -328,28 +405,84 @@ def _client_ip(request: web.Request) -> str:
     return request.remote or "unknown"
 
 
+def _drop_connection(host: enet.Host | None, peer: enet.Peer | None) -> None:
+    if peer is not None:
+        try:
+            peer.reset()
+        except Exception:  # noqa: BLE001
+            pass
+    if host is not None:
+        try:
+            del host
+        except Exception:  # noqa: BLE001
+            pass
+
+
 async def ws_handler(request: web.Request) -> web.StreamResponse:
+    global preconnecting
+
     ip = _client_ip(request)
-    if len(sessions) >= MAX_SESSIONS:
-        ws = web.WebSocketResponse()
-        await ws.prepare(request)
-        await ws.close(code=1013, message=b"relay is full")
-        return ws
-    if sessions_by_ip.get(ip, 0) >= MAX_SESSIONS_PER_IP:
-        ws = web.WebSocketResponse()
-        await ws.prepare(request)
-        await ws.close(code=1013, message=b"too many connections")
-        return ws
+    if len(sessions) + preconnecting >= MAX_SESSIONS:
+        return web.Response(status=503, text="relay is full")
+    if sessions_by_ip.get(ip, 0) + preconnecting >= MAX_SESSIONS_PER_IP:
+        return web.Response(status=429, text="too many connections")
+    if preconnecting >= PRECONNECT_LIMIT:
+        return web.Response(status=503, text="relay is busy")
 
     target = request.query.get("target", "")
+    try:
+        host_s, port = parse_target(target)
+        target_ip, port = await resolve_target(host_s, port)
+    except TargetError as exc:
+        return web.Response(status=400, text=str(exc))
+
+    # Complete the ENet handshake *before* upgrading to WebSocket so an
+    # unreachable or full server fails the connection instead of opening a
+    # socket that closes a few seconds later.
+    preconnecting += 1
+    loop = asyncio.get_running_loop()
+    host: enet.Host | None = None
+    peer: enet.Peer | None = None
+    pending: list[bytes] = []
+    try:
+        host, peer, pending = await connect_enet(target_ip, port, loop)
+    except TargetError as exc:
+        log.info("connect failed  %s:%s  from %s (%s)", target_ip, port, ip, exc)
+        return web.Response(status=502, text=str(exc))
+    except asyncio.CancelledError:
+        raise
+    finally:
+        preconnecting -= 1
+
     ws = web.WebSocketResponse(
         heartbeat=WS_HEARTBEAT,
         max_msg_size=2 * 1024 * 1024,
         compress=False,
     )
-    await ws.prepare(request)
+    try:
+        await ws.prepare(request)
+    except Exception:  # noqa: BLE001
+        _drop_connection(host, peer)
+        raise
 
-    session = RelaySession(ws, ip, target)
+    if len(sessions) >= MAX_SESSIONS:
+        _drop_connection(host, peer)
+        await ws.close(code=1013, message=b"relay is full")
+        return ws
+    if sessions_by_ip.get(ip, 0) >= MAX_SESSIONS_PER_IP:
+        _drop_connection(host, peer)
+        await ws.close(code=1013, message=b"too many connections")
+        return ws
+
+    session = RelaySession(
+        ws,
+        ip,
+        target,
+        host=host,
+        peer=peer,
+        pending=pending,
+        target_addr=(target_ip, port),
+    )
     sessions.add(session)
     sessions_by_ip[ip] = sessions_by_ip.get(ip, 0) + 1
     try:
@@ -389,13 +522,12 @@ async def api_servers(request: web.Request) -> web.Response:
                 data = await resp.json(content_type=None)
             if not isinstance(data, list):
                 raise ValueError("unexpected server list payload")
-            # Normalise and drop stale entries.
-            now_ts = time.time()
+            # Keep every real entry from the community list.  Dead servers are
+            # reported by the connect attempt (which now fails before the game
+            # opens), so do not silently hide rows here.
             clean = []
             for s in data:
                 try:
-                    if now_ts - float(s.get("last_updated", 0)) > 60 * 60 * 12:
-                        continue
                     clean.append(
                         {
                             "name": str(s.get("name", ""))[:64],
@@ -441,7 +573,12 @@ def _json_servers(data: list) -> web.Response:
 
 async def healthz(request: web.Request) -> web.Response:
     return web.json_response(
-        {"ok": True, "sessions": len(sessions), "max_sessions": MAX_SESSIONS},
+        {
+            "ok": True,
+            "sessions": len(sessions),
+            "max_sessions": MAX_SESSIONS,
+            "connecting": preconnecting,
+        },
         headers=CORS_HEADERS,
     )
 

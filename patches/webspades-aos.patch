@@ -22,6 +22,42 @@ index ea7849b..035dcbb 100644
  
  FetchContent_Declare(
  	cglm
+diff --git a/src/cameracontroller.c b/src/cameracontroller.c
+index dd713fc..923f5ee 100644
+--- a/src/cameracontroller.c
++++ b/src/cameracontroller.c
+@@ -402,17 +402,25 @@ void cameracontroller_bodyview_render() {
+ 
+ void cameracontroller_selection(float dt) {
+ 	camera_x = 256.0F;
+-	camera_y = 79.0F;
++	/* Stay above the terrain at the map centre instead of the old fixed
++	   y=79, which ended up inside hills/under the map on custom maps and
++	   made the team-select backdrop look like a glitched blue wall. */
++	camera_y = (float)map_height_at(256, 256) + 8.0F;
++	if(camera_y < 16.0F)
++		camera_y = 16.0F;
+ 	camera_z = 256.0F;
+ 	camera_vx = 0.0F;
+ 	camera_vy = 0.0F;
+ 	camera_vz = 0.0F;
+-
+-	matrix_rotate(matrix_view, 90.0F, 1.0F, 0.0F, 0.0F);
+-	matrix_translate(matrix_view, -camera_x, -camera_y, -camera_z);
++	camera_rot_x = 0.0F;
++	camera_rot_y = 1.5707963F;
+ }
+ 
+ void cameracontroller_selection_render() {
+-	matrix_rotate(matrix_view, 90.0F, 1.0F, 0.0F, 0.0F);
+-	matrix_translate(matrix_view, -camera_x, -camera_y, -camera_z);
++	float eye_y = (float)map_height_at(256, 256) + 8.0F;
++	if(eye_y < 16.0F)
++		eye_y = 16.0F;
++	/* A horizontal view across the middle of the map. */
++	matrix_lookAt(matrix_view, camera_x, eye_y, camera_z,
++				  camera_x, eye_y - 2.0F, camera_z - 64.0F, 0.0F, 1.0F, 0.0F);
+ }
 diff --git a/src/library_websocket.js b/src/library_websocket.js
 index 2445fb7..170585c 100644
 --- a/src/library_websocket.js
@@ -129,10 +165,136 @@ index 7dc8e19..48554e9 100644
  	}
  
 diff --git a/src/network.c b/src/network.c
-index 48b22e7..5c54b0f 100644
+index 48b22e7..243cbb8 100644
 --- a/src/network.c
 +++ b/src/network.c
-@@ -1136,11 +1136,14 @@ int network_update() {
+@@ -102,15 +102,26 @@ static void printJoinMsg(int team, char* name) {
+ }
+ 
+ void read_PacketMapChunk(void* data, int len) {
+-	// increase allocated memory if it is not enough to store the next chunk
++	// grow in 1 MB steps until the whole chunk fits (a single step was not
++	// enough if a server coalesced several chunks into one packet)
+ 	if(compressed_chunk_data_offset + len > compressed_chunk_data_size) {
+-		compressed_chunk_data_size += 1024 * 1024;
+-		compressed_chunk_data = realloc(compressed_chunk_data, compressed_chunk_data_size);
+-		CHECK_ALLOCATION_ERROR(compressed_chunk_data)
++		int need = compressed_chunk_data_offset + len;
++		int new_size = ((need + 1024 * 1024 - 1) / (1024 * 1024)) * 1024 * 1024;
++		void* grown = realloc(compressed_chunk_data, new_size);
++		if(!grown) {
++			compressed_chunk_data_offset = 0;
++			compressed_chunk_data_size = 0;
++			chat_showpopup("Out of memory loading map", 5.0F, rgb(255, 0, 0));
++			return;
++		}
++		compressed_chunk_data = grown;
++		compressed_chunk_data_size = new_size;
+ 	}
+ 	// accept any chunk length for "superior" performance, as pointed out by github/NotAFile
+ 	memcpy(compressed_chunk_data + compressed_chunk_data_offset, data, len);
+ 	compressed_chunk_data_offset += len;
++	EM_ASM({ window.AOS && window.AOS.onMapProgress && window.AOS.onMapProgress($0, $1); },
++		   compressed_chunk_data_offset, compressed_chunk_data_estimate);
+ }
+ 
+ void read_PacketChatMessage(void* data, int len) {
+@@ -297,6 +308,7 @@ void read_PacketStateData(void* data, int len) {
+ 	chat_popup_duration = 0;
+ 
+ 	log_info("map data was %i bytes", compressed_chunk_data_offset);
++	int map_loaded = 0;
+ 	if(!network_map_cached) {
+ 		int avail_size = 1024 * 1024;
+ 		void* decompressed = malloc(avail_size);
+@@ -322,6 +334,7 @@ void read_PacketStateData(void* data, int len) {
+ 				fclose(f);
+ #endif*/
+ 				chunk_rebuild_all();
++				map_loaded = 1;
+ 				break;
+ 			}
+ 			if(r == LIBDEFLATE_BAD_DATA || r == LIBDEFLATE_SHORT_OUTPUT)
+@@ -330,7 +343,15 @@ void read_PacketStateData(void* data, int len) {
+ 		free(decompressed);
+ 		free(compressed_chunk_data);
+ 		libdeflate_free_decompressor(d);
++	} else {
++		map_loaded = 1;
+ 	}
++	EM_ASM({
++		if(window.AOS) {
++			if($0 && window.AOS.onWorldReady) window.AOS.onWorldReady();
++			else if(!$0 && window.AOS.onMapError) window.AOS.onMapError();
++		}
++	}, map_loaded);
+ }
+ 
+ void read_PacketFogColor(void* data, int len) {
+@@ -431,6 +452,7 @@ void read_PacketMapStart(void* data, int len) {
+ 	network_logged_in = 0;
+ 	network_map_transfer = 1;
+ 	network_map_cached = 0;
++	EM_ASM({ window.AOS && window.AOS.onMapStart && window.AOS.onMapStart(); });
+ 
+ 	if(len == sizeof(struct PacketMapStart075)) {
+ 		struct PacketMapStart075* p = (struct PacketMapStart075*)data;
+@@ -989,19 +1011,21 @@ int network_connect_sub(char* ip, int port, int version) {
+ 	char url[256];
+ 	snprintf(url, sizeof(url), "ws://%s:%d/ws", ip, port);
+ 	log_info("WebSocket connecting to %s", url);
++	EM_ASM({ window.AOS && window.AOS.onConnecting && window.AOS.onConnecting(); });
+ 
+ 	if(!ws_connect(url)) {
+ 		chat_showpopup("WebSocket connection failed", 3.0F, rgb(255, 0, 0));
+ 		return 0;
+ 	}
+ 
+-	/* Wait for WebSocket to connect (up to 3 seconds, polling) */
++	/* Wait for WebSocket to connect (the relay finishes the ENet handshake
++	   with the game server before upgrading, so allow it time to wake). */
+ 	float start = window_time();
+-	while(window_time() - start < 3.0F) {
++	while(window_time() - start < 25.0F) {
+ 		if(ws_is_connected()) {
+ 			network_received_packets = 0;
+ 			network_connected = 1;
+-			return 1;
++			break;
+ 		}
+ 		if(!ws_is_connecting()) {
+ 			chat_showpopup("Connection failed", 3.0F, rgb(255, 0, 0));
+@@ -1010,9 +1034,28 @@ int network_connect_sub(char* ip, int port, int version) {
+ 		/* Process events while waiting */
+ 		emscripten_sleep(10);
+ 	}
++	if(!ws_is_connected()) {
++		chat_showpopup("No response", 3.0F, rgb(255, 0, 0));
++		ws_disconnect();
++		return 0;
++	}
++
++	/* Do not call the connection "ready" until the server actually sends its
++	   first AoS packet (handshake init).  This prevents the team-select HUD
++	   appearing on an empty world when the target refused the connection. */
++	start = window_time();
++	while(window_time() - start < 10.0F) {
++		if(!network_update())
++			return 0;
++		if(network_received_packets > 0) {
++			network_received_packets = 0;
++			return 1;
++		}
++		emscripten_sleep(10);
++	}
+ 
+ 	chat_showpopup("No response", 3.0F, rgb(255, 0, 0));
+-	ws_disconnect();
++	network_disconnect();
+ 	return 0;
+ }
+ 
+@@ -1136,11 +1179,14 @@ int network_update() {
  			log_error("WebSocket connection lost");
  			network_connected = 0;
  			network_logged_in = 0;

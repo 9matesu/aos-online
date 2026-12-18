@@ -22,6 +22,8 @@
   const quickMsg = $('#quickMsg');
   const gameOverlay = $('#gameOverlay');
   const gameFrame = $('#gameFrame');
+  const gameBoot = $('#gameBoot');
+  const gameBootServer = $('#gameBootServer');
 
   let gameOpen = false;
 
@@ -95,25 +97,29 @@
     return `play.html?server=${encodeURIComponent(target)}${name ? `&name=${encodeURIComponent(name)}` : ''}`;
   }
 
-  function openGame(target, name) {
+  function openGame(target, name, serverName) {
+    // Feedback appears immediately, before the iframe has painted its loader.
+    gameOpen = true;
+    gameOverlay.classList.remove('is-running');
+    gameBootServer.textContent = serverName || target.slice(6);
+    gameBoot.hidden = false;
     gameOverlay.hidden = false;
     document.body.classList.add('is-playing');
     gameFrame.src = `${playUrl(target, name)}&embed=1`;
-    gameOpen = true;
-    try { gameFrame.focus(); } catch { /* ignore */ }
   }
 
   function closeGame() {
     if (!gameOpen) return;
     gameOpen = false;
     gameOverlay.hidden = true;
+    gameOverlay.classList.remove('is-running');
     document.body.classList.remove('is-playing');
     gameFrame.src = 'about:blank';
     loadServers();
     checkRelay();
   }
 
-  function joinServer(ev, serverIdentifier) {
+  function joinServer(ev, serverIdentifier, serverName) {
     if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (typeof ev.button === 'number' && ev.button !== 0))) return;
     if (ev) ev.preventDefault();
     const name = validateName(nameInput.value);
@@ -121,7 +127,7 @@
     const target = normalizeTarget(serverIdentifier);
     if (!target) return;
     saveName(name);
-    openGame(target, name);
+    openGame(target, name, serverName);
   }
 
   function fetchTimeout(url, ms) {
@@ -170,17 +176,16 @@
   }
 
   function flagCell(country) {
-    const cc = String(country || '').toUpperCase();
-    if (!/^[A-Z]{2}$/.test(cc)) return make('span', 'flag-fallback', '??');
+    const cc = String(country || '').trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(cc)) return make('span', 'flag-fallback', '—');
     const img = document.createElement('img');
     img.className = 'flag';
-    img.src = `https://flagcdn.com/w20/${cc.toLowerCase()}.png`;
-    img.srcset = `https://flagcdn.com/w40/${cc.toLowerCase()}.png 2x`;
+    img.src = `assets/flags/${cc.toLowerCase()}.png`;
     img.width = 20;
-    img.height = 15;
+    img.height = 12;
     img.alt = cc;
+    img.title = cc;
     img.loading = 'lazy';
-    img.referrerPolicy = 'no-referrer';
     img.addEventListener('error', () => {
       img.replaceWith(make('span', 'flag-fallback', cc));
     });
@@ -207,17 +212,21 @@
     const link = make('a', 'srv-link', s.name || 'Unnamed server');
     link.href = playUrl(s.identifier, nameInput.value);
     link.title = `${s.identifier} — click to play in your browser`;
-    link.addEventListener('click', (e) => joinServer(e, s.identifier));
+    link.addEventListener('click', (e) => {
+      // Stop here so the row's own click handler does not launch twice.
+      e.stopPropagation();
+      joinServer(e, s.identifier, s.name);
+    });
     link.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
     nameTd.append(link);
     tr.append(nameTd);
 
-    tr.addEventListener('click', (e) => joinServer(e, s.identifier));
+    tr.addEventListener('click', (e) => joinServer(e, s.identifier, s.name));
     tr.addEventListener('keydown', (e) => {
       if (e.target !== tr) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        joinServer(e, s.identifier);
+        joinServer(e, s.identifier, s.name);
       }
     });
     return tr;
@@ -340,10 +349,7 @@
       return;
     }
     syncLinks();
-    if (NAME_RE.test(raw)) {
-      saveName(raw);
-      setNameMsg('Name saved.', false);
-    }
+    if (NAME_RE.test(raw)) saveName(raw);
   });
 
   nameForm.addEventListener('submit', (e) => {
@@ -351,7 +357,6 @@
     const name = validateName(nameInput.value);
     if (!name) return;
     saveName(name);
-    setNameMsg('Name saved — click a server below.', false);
     nameInput.blur();
   });
 
@@ -369,7 +374,7 @@
     const name = validateName(nameInput.value);
     if (!name) return;
     saveName(name);
-    openGame(target, name);
+    openGame(target, name, target.slice(6));
   });
 
   quickInput.addEventListener('input', () => {
@@ -382,6 +387,13 @@
   window.addEventListener('message', (e) => {
     if (e.origin !== location.origin) return;
     if (e.data && e.data.type === 'aos:leave') closeGame();
+  });
+
+  gameFrame.addEventListener('load', () => {
+    if (!gameOpen) return;
+    gameOverlay.classList.add('is-running');
+    gameBoot.hidden = true;
+    try { gameFrame.focus(); } catch { /* ignore */ }
   });
 
   refreshBtn.addEventListener('click', () => {
@@ -408,7 +420,7 @@
   if (bootServer) {
     const bootName = cleanName(bootParams.get('name')) || saved || 'Player';
     nameInput.value = bootName;
-    openGame(bootServer, bootName);
+    openGame(bootServer, bootName, bootServer.slice(6));
   }
 
   loadServers();

@@ -1,13 +1,5 @@
 /* aos.online — full-screen game page, skinned like the 2012 client */
 
-@font-face {
-  font-family: "Tiny5";
-  src: url("fonts/Tiny5-400.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
 :root {
   --bg: #0e0c06;
   --panel: rgba(3, 4, 2, 0.88);
@@ -22,7 +14,7 @@
   --green: #12e01c;
   --red: #d02b2b;
   --red-2: #ff4b4b;
-  --mono: "Tiny5", "Courier New", monospace;
+  --mono: "Lucida Console", "Lucida Sans Typewriter", Monaco, "Courier New", monospace;
   --sans: Arial, Helvetica, "Liberation Sans", sans-serif;
   --display: Arial, Helvetica, "Liberation Sans", sans-serif;
 }
@@ -111,14 +103,6 @@ canvas#canvas {
 @keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
 .loader-status { margin: 9px 0 0; font-family: var(--mono); font-size: 15px; letter-spacing: .4px; color: var(--gold); min-height: 18px; }
 
-.loader-tips { margin: 18px 0 0; padding: 14px 0 0; border-top: 1px dotted #4b4b3d; list-style: none; }
-.loader-tips li { position: relative; padding-left: 14px; color: var(--muted); font-family: var(--mono); font-size: 15px; letter-spacing: .3px; margin-bottom: 7px; line-height: 1.35; }
-.loader-tips li::before { content: "•"; position: absolute; left: 1px; top: 0; color: var(--red-2); }
-.loader-tips kbd {
-  display: inline-block; font-family: var(--mono); font-size: 14px; line-height: 1; padding: 2px 5px 1px; margin: 0 1px;
-  border-radius: 0; background: var(--panel-2); border: 1px dotted #6a6745; color: var(--gold);
-}
-
 .loader-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -135,7 +119,6 @@ canvas#canvas {
 .loader-legal { margin: 18px 0 0; font-family: var(--mono); font-size: 13px; letter-spacing: .4px; color: var(--dim); }
 
 .loader.is-error .loader-progress { display: none; }
-.loader.is-error .loader-tips { display: none; }
 .loader.is-error .loader-title { color: var(--red-2); }
 
 .game-overlay { position: fixed; inset: 0; }

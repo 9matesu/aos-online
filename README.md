@@ -50,8 +50,16 @@ relay/.venv/bin/pip install ./relay/pyenet-src aiohttp
 Environment variables: `AOS_HOST` (default `0.0.0.0`), `AOS_PORT`/`PORT`
 (default `8080`), `AOS_TRUST_PROXY=1` when behind Fly/Caddy/nginx,
 `AOS_MAX_SESSIONS` (default `100`), `AOS_MAX_SESSIONS_PER_IP` (default `8`),
+`AOS_CONNECT_TIMEOUT` (default `5` seconds for both ENet protocol versions),
+`AOS_PRECONNECT_LIMIT` (default `24` concurrent handshakes),
 `AOS_ALLOW_PRIVATE=1` only for testing against a local server,
 `AOS_SERVERLIST_URL`, `AOS_LOG_LEVEL`, `AOS_ACCESS_LOG=1`.
+
+The relay completes the ENet handshake with the game server *before* upgrading
+the browser WebSocket. Unreachable, offline, or refusing servers therefore fail
+the WebSocket upgrade (HTTP 502) instead of opening a socket that closes a few
+seconds later; the client only reports "connected" after the game server sends
+its first real AoS packet and the map has decompressed.
 
 ## What was changed in WebSpades (GPLv3)
 
@@ -62,12 +70,22 @@ Environment variables: `AOS_HOST` (default `0.0.0.0`), `AOS_PORT`/`PORT`
    - `recv_buf` enlarged from 16 KB to a static 4 MB buffer. Real servers send
      map chunks of ~128 KB (not 8 KB), which previously made map decompression
      fail and left the world empty.
-   - Hooks `window.AOS.onConnected` / `onDisconnected`.
+   - Map-chunk accumulation grows in 1 MB steps instead of a single step, so
+     coalesced chunks no longer overflow the buffer. Hooks report map download
+     progress and world readiness (`onConnecting`, `onMapStart`, `onMapProgress`,
+     `onWorldReady`, `onMapError`, `onConnected`, `onDisconnected`).
+   - `network_connect_sub` waits for the WebSocket upgrade (25 s) and then for
+     the server's first real packet (10 s) before returning success, so the
+     team-select HUD never appears on an empty, failing connection.
 3. `src/main.c`
    - Emscripten arguments `argv[2]`=player name, `argv[3]`/`argv[4]`=viewport
      width/height, so the wrapper can launch straight into a server.
    - Hooks `window.AOS.onFailed` / `onConnected`.
-4. `src/CMakeLists.txt`
+4. `src/cameracontroller.c`
+   - Team-select camera sits above the terrain at the map centre and looks
+     across the map instead of the old fixed `y=79` transform, which could end
+     up inside the terrain or render a glitched backdrop.
+5. `src/CMakeLists.txt`
    - Removed a hard-coded third-party `gh-proxy.org` FetchContent prefix.
 
 The full diff is in `patches/webspades-aos.patch`.
@@ -200,10 +218,16 @@ GitHub Pages. `aos.online` itself cannot be registered through this repo.
 Tested locally with headless Chrome 159 + SwiftShader against live servers
 from `services.buildandshoot.com`:
 
-- `/api/servers` returns the live list (~33–36 servers after dropping >12h stale entries).
+- `/api/servers` returns every real entry from the community list (about
+  40 servers at the time of writing), with local country flag images and a
+  text fallback when a country code is unknown.
 - Browser → relay → `[LS2] spaghetti and meatballs` (`66.135.15.57:32777`):
-  connected, downloaded map chunks, entered Blue team, full voxel world +
-  minimap + HUD + chat rendered at ~60 fps.
+  connected, downloaded map chunks, map rendered behind the team-select screen,
+  entered Blue team, full voxel world + minimap + HUD + chat rendered.
+- Unreachable targets (e.g. `aos://192.0.2.1:32887` or a server that drops ENet
+  handshakes) show an `UNREACHABLE` error card with Try again / Back to servers
+  instead of a blue team-select screen. The same error card can be dismissed
+  from the in-page overlay with Leave.
 - Browser → relay → `aloha.pk pinpoint 24/7` (`74.91.124.129:32100`):
   ENet handshake + map data received.
 - Static bundle served from a subpath (`/aos/`) with cross-origin relay:
