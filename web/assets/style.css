@@ -260,11 +260,11 @@ a.red:hover { text-decoration: underline; color: var(--red-bright); }
 }
 
 .c-slots   { width: 10.3%; }
-.c-ping    { width: 9.7%; }
-.c-country { width: 11%; }
-.c-mode    { width: 8.5%; }
+.c-ping    { width: 9.2%; }
+.c-country { width: 10.5%; }
+.c-mode    { width: 10.5%; }
 .c-map     { width: 25.5%; }
-.c-name    { width: 35%; }
+.c-name    { width: 34%; }
 
 .server-table tbody tr.srv { cursor: pointer; }
 .server-table tbody tr.srv:hover td,

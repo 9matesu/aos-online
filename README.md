@@ -5,8 +5,11 @@ A browser wrapper around [BetterSpades](https://github.com/xtreme8000/BetterSpad
 Emscripten, plus a small relay that lets the browser client join real
 **Build and Shoot / aloha.pk** servers over ENet/UDP.
 
-No download, no install, no launcher — open the page, type a name, pick a
-server from the live `services.buildandshoot.com` server list, and play.
+No download, no install, no launcher — open `https://matesu.me/aos/` (a 1:1
+recreation of the 2012 `ace-spades.com/play` page), type a name, and click a
+server. The live Build and Shoot server list comes from
+`services.buildandshoot.com`, every row is a real link to its `aos://`
+identifier, and the WASM client launches right on top of the index page.
 
 ```
 browser (WASM client)  ──WebSocket──▶  relay (Python)  ──ENet/UDP──▶  Build and Shoot server
