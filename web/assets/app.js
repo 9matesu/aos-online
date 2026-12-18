@@ -4,7 +4,7 @@
 
   const NAME_KEY = 'aos.online.name';
   const NAME_RE = /^[A-Za-z0-9 _.\-\[\]()]{1,31}$/;
-  const REFRESH_MS = 25000;
+  const REFRESH_MS = 45000;
   const CFG = (typeof window !== 'undefined' && window.AOS_CONFIG) || {};
   const API_BASE = String(CFG.apiBase || '').replace(/\/+$/, '');
   const API_BASES = [API_BASE, ...(Array.isArray(CFG.apiFallbacks) ? CFG.apiFallbacks : [])]

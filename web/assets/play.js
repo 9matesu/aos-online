@@ -3,7 +3,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const BUILD = '20261218d';
+  const BUILD = '20261218e';
 
   const canvas = $('canvas');
   const loader = $('loader');
@@ -176,7 +176,7 @@
   async function wakeRelay() {
     if (!hasHostedRelay) return true;
     const started = Date.now();
-    const deadline = started + 120000;
+    const deadline = started + 45000;
     let round = 0;
     let anyAwake = false;
     while (Date.now() < deadline) {
@@ -195,8 +195,8 @@
         // Start once at least two regions are awake; additional regions keep
         // waking in the background of the page load (the list is static, so
         // only the first usable region matters for this session).
-        if (healthy >= 2 && Date.now() - started > 45000) return true;
-        if (Date.now() > deadline - 20000) return healthy > 0;
+        if (healthy >= 2 && Date.now() - started > 15000) return true;
+        if (Date.now() > deadline - 15000) return healthy > 0;
       }
       loaderStatus.textContent = 'Waking relay…';
       await new Promise((resolve) => setTimeout(resolve, 2500));
