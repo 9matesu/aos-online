@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ace of Spades - Play</title>
-  <meta name="description" content="Play Ace of Spades Beta 0.75 in your browser. Live Build and Shoot / aloha.pk server list.">
+  <title>aos.online — Ace of Spades in your browser</title>
+  <meta name="description" content="A browser port of Ace of Spades by matesu. Play on live Build and Shoot servers.">
   <meta name="theme-color" content="#1c2e16">
   <link rel="icon" href="assets/retro/aos-download.png" type="image/png">
-  <link rel="stylesheet" href="assets/style.css?v=20261218c">
+  <link rel="stylesheet" href="assets/style.css?v=20261218d">
 </head>
 <body>
   <div class="page">
@@ -18,10 +18,7 @@
       <div class="nav-row">
         <nav class="site-nav" aria-label="Primary">
           <a class="is-active" href="./" aria-current="page">Play</a>
-          <a href="#about">About</a>
-          <a href="#links">Links</a>
           <a href="https://github.com/9matesu/aos-online" target="_blank" rel="noopener">Source</a>
-          <a href="https://github.com/xtreme8000/BetterSpades" target="_blank" rel="noopener">BetterSpades</a>
           <a href="https://github.com/9matesu/aos-online/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
         </nav>
         <div class="nav-tools">
@@ -36,17 +33,13 @@
     <div class="cols">
       <main class="panel main-panel">
         <div class="title-row">
-          <h1>Play</h1>
+          <h1>Servers</h1>
           <form class="name-form" id="nameForm" autocomplete="off">
             <label for="playerName">Name:</label>
             <input id="playerName" name="name" type="text" maxlength="31" spellcheck="false"
                    placeholder="Player" aria-describedby="nameMsg">
             <span class="name-msg" id="nameMsg" role="status" aria-live="polite"></span>
           </form>
-        </div>
-
-        <div class="cta">
-          <h2 class="cta-green"><a href="#servers">PLAY BETA 0.75 HERE!</a></h2>
         </div>
 
         <div class="table-wrap" id="servers">
@@ -76,7 +69,7 @@
         </div>
 
         <form class="localhost" id="quickForm" autocomplete="off">
-          <label for="quickInput">Localhost Connect:</label>
+          <label for="quickInput">Connect:</label>
           <input id="quickInput" type="text" spellcheck="false"
                  placeholder="aos://2172410698:32000"
                  aria-label="Server address (aos://id:port or ip:port)" title="aos://id:port or ip:port">
@@ -85,38 +78,19 @@
         </form>
       </main>
 
-      <aside class="side" aria-label="Sidebar">
-        <section class="side-box" id="about">
-          <h3 class="side-title">About</h3>
-          <div class="side-body about-body">
-            <p>Ace of Spades Beta 0.75 in the browser, running the open-source
-              <a href="https://github.com/xtreme8000/BetterSpades" target="_blank" rel="noopener">BetterSpades</a>
-              client compiled to WebAssembly.</p>
-            <p>Unofficial fan project, not affiliated with Jagex or the original Ace of Spades developers.</p>
-          </div>
-        </section>
 
-        <section class="side-box" id="links">
-          <h3 class="side-title">Links</h3>
-          <div class="side-body links-body">
-            <ul class="side-links">
-              <li><a href="https://github.com/9matesu/aos-online" target="_blank" rel="noopener">Source code &amp; README</a></li>
-              <li><a href="https://github.com/xtreme8000/BetterSpades" target="_blank" rel="noopener">BetterSpades client</a></li>
-              <li><a href="https://github.com/9matesu/aos-online/blob/main/LICENSE" target="_blank" rel="noopener">GPLv3 license</a></li>
-              <li><a href="https://github.com/9matesu/aos-online/issues" target="_blank" rel="noopener">Report an issue</a></li>
-              <li><a href="https://services.buildandshoot.com/serverlist.json" target="_blank" rel="noopener">Build and Shoot server list</a></li>
-            </ul>
-          </div>
-        </section>
-      </aside>
     </div>
 
     <footer class="site-foot">
-      <span class="foot-left">© 2011 Ben Aksoy · SoCa Studios</span>
-      <a class="foot-mid" href="./">Ace of Spades</a>
-      <span class="foot-right"><a href="https://github.com/9matesu/aos-online" target="_blank" rel="noopener">Source on GitHub</a></span>
+      <span class="foot-left">A browser port of Ace of Spades by <a href="https://matesu.me" target="_blank" rel="noopener">matesu</a>.</span>
+      <span class="foot-right">
+        <button class="foot-share" id="shareBtn" type="button">Share link</button>
+        <a href="mailto:contact@matesu.me?subject=Support%20aos.online">Support me</a>
+        <a href="mailto:contact@matesu.me">contact@matesu.me</a>
+        <span class="foot-share-msg" id="shareMsg" role="status" aria-live="polite"></span>
+      </span>
     </footer>
-    <p class="foot-legal">Browser port using BetterSpades (GPLv3) · unofficial fan project · not affiliated with Jagex</p>
+    <p class="foot-legal">Built with <a href="https://github.com/xtreme8000/BetterSpades" target="_blank" rel="noopener">BetterSpades</a> (GPLv3).</p>
   </div>
 
   <noscript>
@@ -128,13 +102,12 @@
     <div class="game-boot" id="gameBoot" role="status" aria-live="polite">
       <span class="game-boot-title">Starting server</span>
       <span class="game-boot-server" id="gameBootServer"></span>
-      <span class="game-boot-hint">Loading the game…</span>
     </div>
     <iframe id="gameFrame" class="game-frame" title="Ace of Spades in your browser"
             allow="fullscreen; autoplay; gamepad; pointer-lock" allowfullscreen></iframe>
   </div>
 
-  <script src="assets/config.js?v=20261218c"></script>
-  <script src="assets/app.js?v=20261218c"></script>
+  <script src="assets/config.js?v=20261218d"></script>
+  <script src="assets/app.js?v=20261218d"></script>
 </body>
 </html>

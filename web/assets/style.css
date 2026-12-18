@@ -105,7 +105,7 @@ a { color: inherit; }
 
 .cols {
   display: grid;
-  grid-template-columns: 684px 252px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   align-items: start;
   margin-top: 15px;
@@ -285,7 +285,7 @@ a.red:hover { text-decoration: underline; color: var(--red-bright); }
 .skel-bar { color: #4f4e40; letter-spacing: 2px; animation: skel-pulse 1.2s ease-in-out infinite; }
 @keyframes skel-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 0.9; } }
 
-/* localhost connect */
+/* quick connect */
 
 .localhost {
   display: flex;
@@ -385,10 +385,14 @@ a.red:hover { text-decoration: underline; color: var(--red-bright); }
 }
 .site-foot a { color: #d32626; text-decoration: none; }
 .site-foot a:hover { color: var(--red-bright); text-decoration: underline; }
-.foot-left, .foot-right { flex: 1 1 0; }
-.foot-mid { flex: none; color: #d32626; }
-.foot-right { text-align: right; }
-.foot-right a.dim { color: #c9c9bd; }
+.foot-left { flex: 1 1 auto; }
+.foot-right { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 14px; text-align: right; }
+.foot-share {
+  padding: 0; border: 0; background: none; color: #d32626; font: inherit; cursor: pointer;
+}
+.foot-share:hover { color: var(--red-bright); text-decoration: underline; }
+.foot-share-msg { color: #96946f; }
+.foot-share-msg:empty { display: none; }
 
 .foot-legal {
   margin: 7px 0 0;
@@ -467,12 +471,12 @@ body.is-playing { overflow: hidden; }
 @media (max-width: 1000px) {
   .page { width: 100%; }
   .cols { grid-template-columns: minmax(0, 1fr); }
-  .side { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); align-items: start; }
   .main-panel { min-height: 0; }
   .server-table { font-size: 16px; }
   .server-table td { height: 36px; }
-  .site-foot { flex-wrap: wrap; justify-content: center; gap: 4px 18px; }
-  .foot-left, .foot-right { flex: 0 1 auto; text-align: center; }
+  .site-foot { flex-wrap: wrap; justify-content: center; gap: 6px 14px; }
+  .foot-left { flex: 0 1 auto; text-align: center; }
+  .foot-right { flex: 0 1 auto; justify-content: center; text-align: center; }
 }
 
 @media (max-width: 640px) {

@@ -27,8 +27,26 @@
   const gameFrame = $('#gameFrame');
   const gameBoot = $('#gameBoot');
   const gameBootServer = $('#gameBootServer');
+  const shareBtn = $('#shareBtn');
+  const shareMsg = $('#shareMsg');
 
   let gameOpen = false;
+
+  /* Crouch is Ctrl; keep browser shortcuts from closing the game tab. */
+  const GUARDED = new Set(['w', 'r', 't', 'n']);
+  window.addEventListener('keydown', (e) => {
+    if (!gameOpen) return;
+    const key = String(e.key || '').toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && (GUARDED.has(key) || (e.shiftKey && (key === 'w' || key === 'r')))) {
+      e.preventDefault();
+      e.returnValue = false;
+    }
+  }, true);
+  window.addEventListener('beforeunload', (e) => {
+    if (!gameOpen) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
 
   let servers = [];
   let loading = false;
@@ -425,6 +443,25 @@
       checkRelay();
     }
   });
+
+  if (shareBtn) {
+    shareBtn.addEventListener('click', async () => {
+      const url = `${location.origin}${location.pathname}`;
+      try {
+        if (navigator.share) {
+          await navigator.share({ title: 'aos.online', text: 'Ace of Spades in your browser', url });
+          return;
+        }
+      } catch { /* cancelled */ }
+      try {
+        await navigator.clipboard.writeText(url);
+        if (shareMsg) shareMsg.textContent = 'Link copied';
+      } catch {
+        if (shareMsg) shareMsg.textContent = url;
+      }
+      if (shareMsg) setTimeout(() => { shareMsg.textContent = ''; }, 2500);
+    });
+  }
 
   /* ───────────── boot ───────────── */
 

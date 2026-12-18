@@ -3,19 +3,18 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const BUILD = '20261218c';
+  const BUILD = '20261218d';
 
   const canvas = $('canvas');
   const loader = $('loader');
-  const loaderBadge = $('loaderBadge');
   const loaderTitle = $('loaderTitle');
-  const loaderServer = $('loaderServer');
   const loaderStatus = $('loaderStatus');
   const loaderActions = $('loaderActions');
   const progressWrap = $('progressWrap');
   const progressFill = $('progressFill');
   const retryBtn = $('retryBtn');
 
+  let leaving = false;
   let connected = false;
   let worldReady = false;
   let showingError = false;
@@ -44,11 +43,6 @@
     return String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 31);
   }
 
-  function setBadge(text, kind) {
-    loaderBadge.textContent = text;
-    loaderBadge.className = 'loader-badge' + (kind ? ` is-${kind}` : '');
-  }
-
   function setProgress(pct, { indeterminate = false } = {}) {
     progressWrap.hidden = false;
     progressWrap.classList.toggle('is-indeterminate', indeterminate);
@@ -63,19 +57,17 @@
     }
   }, true);
 
-  function showError(title, detail, badge = 'FAILED') {
+  function showError(title, detail) {
     if (showingError) return;
     showingError = true;
     clearTimeout(mapTimer);
     loader.classList.remove('is-hidden');
     loader.classList.add('is-error');
-    setBadge(badge, 'error');
     loaderTitle.textContent = title;
     loaderStatus.textContent = detail || '';
     loaderStatus.style.color = 'var(--muted)';
     loaderActions.hidden = false;
     progressWrap.hidden = true;
-    loaderServer.hidden = true;
     document.title = 'Disconnected · aos.online';
   }
 
@@ -107,6 +99,7 @@
   // asks the parent page to close the overlay instead of navigating the iframe.
   const EMBED = params.get('embed') === '1' && window.parent !== window;
   function leaveGame(e) {
+    leaving = true;
     if (e) e.preventDefault();
     if (EMBED) window.parent.postMessage({ type: 'aos:leave' }, location.origin);
     else window.location.assign('./');
@@ -116,6 +109,26 @@
   const backBtn = $('backBtn');
   if (backBtn) backBtn.addEventListener('click', leaveGame);
   if (EMBED) document.documentElement.classList.add('is-embed');
+
+  /* Crouch is Ctrl; Ctrl+W / Ctrl+R must not close or reload the tab mid-game. */
+  const GUARDED = new Set(['w', 'r', 't', 'n']);
+  function guardShortcut(e) {
+    const key = String(e.key || '').toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && (GUARDED.has(key) || (e.shiftKey && (key === 'w' || key === 'r')))) {
+      e.preventDefault();
+      e.returnValue = false;
+    } else if (e.key === 'F5') {
+      e.preventDefault();
+      e.returnValue = false;
+    }
+  }
+  window.addEventListener('keydown', guardShortcut, true);
+  document.addEventListener('keydown', guardShortcut, true);
+  window.addEventListener('beforeunload', (e) => {
+    if (leaving) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
 
   const CFG = window.AOS_CONFIG || {};
   const relayParam = params.get('relay');
@@ -185,7 +198,7 @@
         if (healthy >= 2 && Date.now() - started > 45000) return true;
         if (Date.now() > deadline - 20000) return healthy > 0;
       }
-      loaderStatus.textContent = `Waking the relay… (${round})`;
+      loaderStatus.textContent = 'Waking relay…';
       await new Promise((resolve) => setTimeout(resolve, 2500));
     }
     return anyAwake;
@@ -204,16 +217,14 @@
     window.Module.WS_RELAYS = relayPool.map((p) => p.ws);
   }
 
-  retryBtn.addEventListener('click', () => location.reload());
+  retryBtn.addEventListener('click', () => { leaving = true; location.reload(); });
 
   if (!target) {
-    loaderServer.hidden = true;
-    showError('No server selected', 'Pick a server from the list.', 'NO TARGET');
+    showError('No server selected', 'Pick a server from the list.');
     return;
   }
 
   const displayTarget = target.slice(6);
-  loaderServer.textContent = displayTarget;
   document.title = `${displayTarget} · aos.online`;
 
   /* ───────────── WebGL preflight / context loss ───────────── */
@@ -228,13 +239,13 @@
     }
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   } catch {
-    showError('WebGL is not available', 'Use a desktop browser with hardware acceleration enabled.', 'NO WEBGL');
+    showError('WebGL is not available', 'Use a desktop browser with hardware acceleration enabled.');
     return;
   }
 
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault();
-    showError('Graphics context lost', 'The browser dropped WebGL (GPU reset or too many tabs). Press Try again.', 'GPU LOST');
+    showError('Graphics context lost', 'The browser dropped WebGL (GPU reset or too many tabs). Press Try again.');
   });
 
   /* ───────────── client hooks ───────────── */
@@ -242,8 +253,7 @@
   window.AOS = {
     onConnecting() {
       if (showingError) return;
-      setBadge('CONNECTING');
-      loaderTitle.textContent = 'Connecting to the server';
+      loaderTitle.textContent = 'Connecting…';
       loaderStatus.textContent = 'Contacting server…';
       setProgress(0, { indeterminate: true });
     },
@@ -256,24 +266,22 @@
         if (used) sessionStorage.setItem(`aos.relay.${target}`, String(used).split('?')[0]);
       } catch { /* storage unavailable */ }
       if (worldReady) return;
-      setBadge('CONNECTED', 'ok');
       loaderTitle.textContent = 'Connected';
-      loaderStatus.textContent = 'Waiting for map data…';
+      loaderStatus.textContent = 'Waiting for map…';
       setProgress(0, { indeterminate: true });
       // If the server never delivers map data, tell the player instead of
       // leaving them on a blank screen.
       clearTimeout(mapTimer);
       mapTimer = setTimeout(() => {
         if (!worldReady && !showingError) {
-          showError('Map did not load', 'The server did not send the map in time. Press Try again or pick another server.', 'MAP TIMEOUT');
+          showError('Map did not load', 'The server did not send the map in time. Press Try again or pick another server.');
         }
       }, 25000);
     },
     onMapStart() {
       if (showingError) return;
-      setBadge('MAP', 'ok');
-      loaderTitle.textContent = 'Loading the world';
-      loaderStatus.textContent = 'Downloading map…';
+      loaderTitle.textContent = 'Loading map';
+      loaderStatus.textContent = 'Loading map…';
       setProgress(0);
     },
     onMapProgress(loaded, total) {
@@ -281,11 +289,10 @@
       if (total > 0) {
         const pct = Math.min(99, Math.floor((loaded / total) * 100));
         setProgress(pct);
-        setBadge(`MAP ${pct}%`, 'ok');
-        loaderStatus.textContent = `Downloading map… ${pct}%`;
+        loaderStatus.textContent = `Loading map… ${pct}%`;
       } else {
         setProgress(0, { indeterminate: true });
-        loaderStatus.textContent = 'Downloading map…';
+        loaderStatus.textContent = 'Loading map…';
       }
     },
     onWorldReady() {
@@ -293,23 +300,22 @@
       worldReady = true;
       everStarted = true;
       clearTimeout(mapTimer);
-      setBadge('READY', 'ok');
       setProgress(100);
-      loaderStatus.textContent = 'Entering the game…';
+      loaderStatus.textContent = 'Ready';
       hideLoader();
       try { window.focus(); } catch { /* ignore */ }
       try { canvas.focus({ preventScroll: true }); } catch { /* ignore */ }
     },
     onMapError() {
-      showError('Could not load the map', 'The server sent map data that could not be read. Try another server.', 'MAP ERROR');
+      showError('Could not load the map', 'The server sent map data that could not be read. Try another server.');
     },
     onFailed() {
-      showError('Could not connect', 'The server did not answer. It may be offline, full, or blocking connections.', 'UNREACHABLE');
+      showError('Could not connect', 'The server did not answer. It may be offline, full, or blocking connections.');
     },
     onDisconnected() {
       if (showingError || !everStarted) return;
       // The close handler normally reports a nicer reason; this is the fallback.
-      showError('Disconnected', 'The connection to the server was lost.', 'DISCONNECTED');
+      showError('Disconnected', 'The connection to the server was lost.');
     },
     onWsClose(code, reason) {
       if (showingError) return;
@@ -321,9 +327,7 @@
         detail = reason
           ? `Could not reach the game server (${reason}).`
           : 'Could not reach the game server. It may be full, offline, or blocking connections.';
-        setBadge('FAILED', 'error');
       } else {
-        setBadge('DISCONNECTED', 'error');
       }
       showError(title, detail);
     },
@@ -344,11 +348,11 @@
     monitorRunDependencies(left) {
       if (left > 0) {
         setProgress(0, { indeterminate: true });
-        loaderStatus.textContent = 'Loading game files…';
+        loaderStatus.textContent = 'Loading game…';
       }
     },
     onAbort(what) {
-      showError('The game could not start', typeof what === 'string' ? what : 'The WebAssembly runtime aborted. Reload to try again.', 'CRASHED');
+      showError('The game could not start', typeof what === 'string' ? what : 'The WebAssembly runtime aborted. Reload to try again.');
     },
     locateFile(path) {
       return `client/${path}?v=${BUILD}`;
@@ -371,23 +375,22 @@
 
   /* ───────────── boot the WASM client ───────────── */
 
-  loaderTitle.textContent = 'Starting the game';
+  loaderTitle.textContent = 'Loading game';
   setProgress(0, { indeterminate: true });
   if (hasHostedRelay) {
-    setBadge('STARTING');
-    loaderStatus.textContent = 'Waking the relay…';
+    loaderStatus.textContent = 'Waking relay…';
   }
 
   // A tiny delay lets the loader paint before the heavy script starts downloading.
   requestAnimationFrame(async () => {
     if (hasHostedRelay && !(await wakeRelay())) {
-      showError('Could not reach the relay', 'The relay did not respond. Press Try again.', 'NO RELAY');
+      showError('Could not reach the relay', 'The relay did not respond. Press Try again.');
       return;
     }
     applyRelayPool();
     const script = document.createElement('script');
     script.src = `client/client.js?v=${BUILD}`;
-    script.onerror = () => showError('Could not load the game', 'The client files could not be fetched. Reload to try again.', 'LOAD ERROR');
+    script.onerror = () => showError('Could not load the game', 'The client files could not be fetched. Reload to try again.');
     document.body.appendChild(script);
   });
 })();
