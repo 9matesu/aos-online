@@ -33,3 +33,27 @@ services:
       # reads AOS_PORT first, so keep it on the same port Render expects.
       - key: AOS_PORT
         value: "10000"
+
+  # Secondary relay in the EU region. Some community servers (notably
+  # aloha.pk) silently drop game traffic from certain cloud egress ranges;
+  # a second region gives the browser a different egress path to fall back to.
+  - type: web
+    name: aos-online-relay-eu-9matesu
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: AOS_TRUST_PROXY
+        value: "1"
+      - key: AOS_MAX_SESSIONS
+        value: "120"
+      - key: AOS_MAX_SESSIONS_PER_IP
+        value: "12"
+      - key: AOS_SERVERLIST_TTL
+        value: "15"
+      - key: AOS_PORT
+        value: "10000"
